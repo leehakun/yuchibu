@@ -101,12 +101,30 @@
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1">관리자 가입 비밀번호 <span class="text-slate-400 font-normal">(선택)</span></label>
           <input type="password" name="adminCode" placeholder="입력 시 관리자 권한으로 가입" class="w-full h-10 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
-          <p class="text-[11px] text-slate-400 mt-1">비워두면 일반 선생님(출석 체크·조회 가능)으로 가입됩니다.</p>
+          <p class="text-[11px] text-slate-400 mt-1">비워두면 관리자 승인 후 이용하실 수 있습니다.</p>
         </div>
         <p id="signupError" class="hidden text-xs font-medium text-rose-600 leading-relaxed"></p>
         <button type="submit" class="tap-btn w-full h-11 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold shadow-sm">가입하고 시작하기</button>
       </form>
       <div id="authVersionBadge" class="mt-4 pt-3 border-t border-slate-100 text-center text-[11px] font-medium text-slate-400"></div>
+    </div>
+  </div>
+
+  <!-- 관리자 승인 대기 화면 -->
+  <div id="pendingGate" class="hidden fixed inset-0 z-[65] bg-[#FAF9F6] flex items-center justify-center p-4">
+    <div class="w-full max-w-sm bg-white rounded-3xl border border-slate-200/80 shadow-lg p-6 text-center fade-in">
+      <div class="w-12 h-12 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center mx-auto mb-3">
+        <i data-lucide="clock" class="w-6 h-6"></i>
+      </div>
+      <h2 class="text-base font-extrabold text-slate-900">관리자 승인 대기 중</h2>
+      <p id="pendingUserText" class="text-xs text-slate-600 mt-2 leading-relaxed">
+        가입 신청이 정상적으로 접수되었습니다.<br/>
+        관리자가 승인하면 바로 이용하실 수 있습니다.
+      </p>
+      <div class="flex gap-2 mt-5">
+        <button type="button" id="btnRefreshApproval" class="tap-btn flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">승인 상태 새로고침</button>
+        <button type="button" id="btnPendingLogout" class="tap-btn px-4 h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-bold">로그아웃</button>
+      </div>
     </div>
   </div>
 
@@ -131,9 +149,10 @@
 
       <div class="flex items-center gap-1.5 shrink-0">
         <span id="currentUserBadge" class="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-semibold"></span>
-        <button id="btnOpenSettings" type="button" class="tap-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-medium">
+        <button id="btnOpenSettings" type="button" class="tap-btn relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-medium">
           <i data-lucide="settings" class="w-3.5 h-3.5 text-emerald-600"></i>
           <span class="hidden sm:inline">설정</span>
+          <span id="pendingNavBadge" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">0</span>
         </button>
         <button id="btnLogout" type="button" title="로그아웃" class="tap-btn p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600">
           <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
@@ -187,7 +206,7 @@
     (function () {
       'use strict';
 
-      const APP_VERSION = 'v1.6';
+      const APP_VERSION = 'v1.7';
       const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
@@ -510,7 +529,9 @@
                 ? { id: fbUser.uid, ...profileSnap.data() }
                 : { id: fbUser.uid, userId: fbUser.email || fbUser.uid, name: fbUser.displayName || (fbUser.email || '').split('@')[0], phone: '', role: 'teacher', createdAt: getTodayStr() };
               state.currentUser = profile;
-              await pullAllFromFirestore();
+              if (isApproved(profile)) {
+                await pullAllFromFirestore();
+              }
             } catch (err) {
               console.warn('Firestore load after auth failed:', err);
               showToast('데이터 조회 권한을 확인해 주세요 (Firestore 보안 규칙).');
@@ -730,18 +751,50 @@
         });
       }
 
+      function isApproved(user) {
+        if (!user) return false;
+        if (user.role === 'admin') return true;
+        // v1.7 이전 기존 계정은 승인됨으로 간주
+        return (user.status || 'approved') === 'approved';
+      }
+
       function updateAuthUI() {
         const gate = document.getElementById('authGate');
+        const pendingGate = document.getElementById('pendingGate');
+        const pendingText = document.getElementById('pendingUserText');
         const badge = document.getElementById('currentUserBadge');
-        if (state.currentUser) {
+        const navBadge = document.getElementById('pendingNavBadge');
+
+        if (!state.currentUser) {
+          gate.classList.remove('hidden');
+          pendingGate.classList.add('hidden');
+          badge.classList.add('hidden');
+          if (navBadge) navBadge.classList.add('hidden');
+        } else if (!isApproved(state.currentUser)) {
           gate.classList.add('hidden');
+          pendingGate.classList.remove('hidden');
+          badge.classList.add('hidden');
+          if (navBadge) navBadge.classList.add('hidden');
+          if (pendingText) {
+            pendingText.innerHTML = `<strong>${escapeHtml(state.currentUser.name)}</strong> (${escapeHtml(state.currentUser.userId || '')}) 님의<br/>가입 신청이 접수되었습니다. 관리자 승인 후 바로 이용하실 수 있습니다.`;
+          }
+        } else {
+          gate.classList.add('hidden');
+          pendingGate.classList.add('hidden');
           const roleText = state.currentUser.role === 'admin' ? '관리자' : '교사';
           badge.textContent = `${state.currentUser.name} (${roleText})`;
           badge.classList.remove('hidden');
           badge.classList.add('sm:inline-flex');
-        } else {
-          gate.classList.remove('hidden');
-          badge.classList.add('hidden');
+
+          if (navBadge) {
+            const pendingCount = (state.data.accounts || []).filter(a => a.status === 'pending').length;
+            if (isAdmin() && pendingCount > 0) {
+              navBadge.textContent = String(pendingCount);
+              navBadge.classList.remove('hidden');
+            } else {
+              navBadge.classList.add('hidden');
+            }
+          }
         }
         if (window.lucide) window.lucide.createIcons();
       }
@@ -1916,20 +1969,36 @@
       // Firebase 설정 & 백업 모달
       function openSettingsModal() {
         if (!requireAdmin()) return;
-        const accountsHtml = (state.data.accounts || []).map(a => `
+        const accountsHtml = (state.data.accounts || []).slice().sort((a, b) => {
+          const ap = a.status === 'pending' ? 0 : 1;
+          const bp = b.status === 'pending' ? 0 : 1;
+          return ap - bp;
+        }).map(a => {
+          const isPending = a.status === 'pending';
+          const statusBadge = isPending
+            ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 text-[10px] font-bold">승인 대기</span>'
+            : '<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">승인됨</span>';
+          return `
           <div class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-0">
             <div class="min-w-0">
-              <div class="text-xs font-bold text-slate-800">${escapeHtml(a.name)} <span class="font-normal text-slate-400">(${escapeHtml(a.userId)})</span></div>
-              <div class="text-[11px] text-slate-500">${a.role === 'admin' ? '관리자' : '일반 교사'}${a.phone ? ' · ' + escapeHtml(a.phone) : ''}</div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-xs font-bold text-slate-800">${escapeHtml(a.name)}</span>
+                ${statusBadge}
+              </div>
+              <div class="text-[11px] text-slate-500 truncate">${escapeHtml(a.userId)} · ${a.role === 'admin' ? '관리자' : '일반 교사'}${a.phone ? ' · ' + escapeHtml(a.phone) : ''}</div>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
-              <button type="button" data-toggle-role="${a.id}" class="tap-btn px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">
-                ${a.role === 'admin' ? '교사로 변경' : '관리자 지정'}
-              </button>
-              ${a.userId !== 'admin' ? `<button type="button" data-del-account="${a.id}" class="tap-btn px-2 py-1 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-semibold">삭제</button>` : ''}
+              ${isPending ? `
+                <button type="button" data-approve-account="${a.id}" class="tap-btn px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold">승인</button>
+              ` : `
+                <button type="button" data-toggle-role="${a.id}" class="tap-btn px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">
+                  ${a.role === 'admin' ? '교사' : '관리자'}
+                </button>
+              `}
+              ${a.userId !== 'admin' ? `<button type="button" data-del-account="${a.id}" class="tap-btn px-2 py-1 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-semibold">${isPending ? '거절' : '삭제'}</button>` : ''}
             </div>
-          </div>
-        `).join('');
+          </div>`;
+        }).join('');
 
         const html = `
           <div class="space-y-4 text-sm">
@@ -2019,6 +2088,19 @@
           saveLocalData();
           e.target.reset();
           showToast('관리자 비밀번호가 변경되었습니다.');
+        });
+
+        document.querySelectorAll('[data-approve-account]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const acc = state.data.accounts.find(a => a.id === btn.dataset.approveAccount);
+            if (!acc) return;
+            acc.status = 'approved';
+            await syncDoc('accounts', acc.id, acc);
+            saveLocalData();
+            openSettingsModal();
+            updateAuthUI();
+            showToast(`${acc.name}님의 가입을 승인했습니다.`);
+          });
         });
 
         document.querySelectorAll('[data-toggle-role]').forEach(btn => {
@@ -2257,12 +2339,14 @@
             if (fbUser.updateProfile) {
               try { await fbUser.updateProfile({ displayName: name }); } catch (_) {}
             }
+            const status = role === 'admin' ? 'approved' : 'pending';
             const acc = {
               id: fbUser.uid,
               userId: email,
               name,
               phone,
               role,
+              status,
               createdAt: getTodayStr()
             };
             await syncDoc('accounts', fbUser.uid, acc);
@@ -2271,10 +2355,10 @@
             state.currentUser = acc;
             saveLocalData();
             e.target.reset();
-            await pullAllFromFirestore();
+            if (isApproved(acc)) await pullAllFromFirestore();
             updateAuthUI();
             renderAll();
-            showToast(role === 'admin' ? '관리자 계정으로 가입되었습니다!' : '선생님 계정으로 가입되었습니다!');
+            showToast(role === 'admin' ? '관리자 계정으로 가입되었습니다!' : '가입 신청이 완료되었습니다. 관리자 승인을 기다려 주세요.');
           } catch (err) {
             signupError.textContent = authErrorKo(err);
             signupError.classList.remove('hidden');
@@ -2288,12 +2372,14 @@
           signupError.classList.remove('hidden');
           return;
         }
+        const status = role === 'admin' ? 'approved' : 'pending';
         const acc = {
           id: uid('u'),
           userId: email,
           name,
           phone,
           role,
+          status,
           passwordHash: await sha256(password),
           createdAt: getTodayStr()
         };
@@ -2304,7 +2390,7 @@
         e.target.reset();
         updateAuthUI();
         renderAll();
-        showToast(role === 'admin' ? '관리자 계정으로 가입되었습니다!' : '선생님 계정으로 가입되었습니다!');
+        showToast(role === 'admin' ? '관리자 계정으로 가입되었습니다!' : '가입 신청이 완료되었습니다. 관리자 승인을 기다려 주세요.');
       });
 
       document.getElementById('btnLogout').addEventListener('click', async () => {
@@ -2315,6 +2401,36 @@
         try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
         updateAuthUI();
         showToast('로그아웃되었습니다.');
+      });
+
+      document.getElementById('btnPendingLogout').addEventListener('click', async () => {
+        if (state.firebase.auth) {
+          try { await state.firebase.auth.signOut(); } catch (_) {}
+        }
+        state.currentUser = null;
+        try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
+        updateAuthUI();
+        showToast('로그아웃되었습니다.');
+      });
+
+      document.getElementById('btnRefreshApproval').addEventListener('click', async () => {
+        if (!state.currentUser) return;
+        if (state.firebase.db) {
+          try {
+            const snap = await state.firebase.db.collection('accounts').doc(state.currentUser.id).get();
+            if (snap.exists) {
+              state.currentUser = { id: state.currentUser.id, ...snap.data() };
+              if (isApproved(state.currentUser)) {
+                await pullAllFromFirestore();
+                updateAuthUI();
+                renderAll();
+                showToast('승인이 완료되었습니다! 환영합니다.');
+                return;
+              }
+            }
+          } catch (_) {}
+        }
+        showToast('아직 관리자 승인 대기 중입니다.');
       });
 
       document.getElementById('btnOpenSettings').addEventListener('click', openSettingsModal);
