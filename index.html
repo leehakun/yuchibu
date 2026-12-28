@@ -156,6 +156,10 @@
 
       <div class="flex items-center gap-1.5 shrink-0">
         <span id="currentUserBadge" class="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-semibold"></span>
+        <button id="btnAdminActivity" type="button" title="관리자 전용 활동 기록" class="hidden tap-btn items-center gap-1 px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold">
+          <i data-lucide="activity" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">활동 기록</span>
+        </button>
         <button id="btnOpenSettings" type="button" class="tap-btn relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-medium">
           <i data-lucide="settings" class="w-3.5 h-3.5 text-emerald-600"></i>
           <span class="hidden sm:inline">설정</span>
@@ -669,6 +673,252 @@
         }
       }
 
+      // 활동 기록 (관리자 전용 감사 로그)
+      const _activitySessionSeen = new Set();
+      let _adminActivityLogs = [];
+
+      function formatDateTimeKo(isoStr) {
+        if (!isoStr) return '-';
+        const d = new Date(isoStr);
+        if (isNaN(d.getTime())) return String(isoStr).slice(0, 16).replace('T', ' ');
+        const pad = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+
+      function logActivity(action, category, title, detail, dedupeKey) {
+        if (!state.currentUser || !isApproved(state.currentUser)) return;
+        if (dedupeKey) {
+          const fullKey = `${state.currentUser.id}:${dedupeKey}`;
+          if (_activitySessionSeen.has(fullKey)) return;
+          _activitySessionSeen.add(fullKey);
+        }
+        const entry = {
+          id: uid('log'),
+          at: new Date().toISOString(),
+          date: getTodayStr(),
+          userId: state.currentUser.id || '',
+          userEmail: state.currentUser.userId || '',
+          userName: state.currentUser.name || '알 수 없음',
+          userRole: state.currentUser.role === 'admin' ? '관리자' : '교사',
+          action: action || 'view',
+          category: category || '기타',
+          title: String(title || '').slice(0, 80),
+          detail: String(detail || '').slice(0, 120)
+        };
+        if (!Array.isArray(state.data.activityLogs)) state.data.activityLogs = [];
+        state.data.activityLogs.unshift(entry);
+        if (state.data.activityLogs.length > 300) {
+          state.data.activityLogs = state.data.activityLogs.slice(0, 300);
+        }
+        saveLocalData();
+        if (state.firebase.connected && state.firebase.db) {
+          state.firebase.db.collection('activityLogs').doc(entry.id).set(entry).catch(err => {
+            console.warn('activityLog write skipped:', err && err.message);
+          });
+        }
+      }
+
+      async function pullActivityLogsFromFirestore() {
+        const localLogs = Array.isArray(state.data.activityLogs) ? state.data.activityLogs : [];
+        if (!state.firebase.connected || !state.firebase.db) {
+          _adminActivityLogs = localLogs.slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+          return _adminActivityLogs;
+        }
+        try {
+          let snap;
+          try {
+            snap = await state.firebase.db.collection('activityLogs').orderBy('at', 'desc').limit(300).get();
+          } catch (_) {
+            snap = await state.firebase.db.collection('activityLogs').limit(300).get();
+          }
+          const remote = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+          const byId = new Map();
+          remote.forEach(r => byId.set(r.id, r));
+          localLogs.forEach(l => { if (!byId.has(l.id)) byId.set(l.id, l); });
+          _adminActivityLogs = Array.from(byId.values())
+            .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')))
+            .slice(0, 300);
+          return _adminActivityLogs;
+        } catch (err) {
+          console.error('activityLogs pull error:', err);
+          _adminActivityLogs = localLogs.slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+          return _adminActivityLogs;
+        }
+      }
+
+      async function openAdminActivityModal(filterAction, filterUser, filterCategory, skipPull) {
+        if (!isAdmin()) {
+          showToast('관리자만 볼 수 있는 화면입니다.');
+          return;
+        }
+        const fAction = filterAction || 'all';
+        const fUser = filterUser || 'all';
+        const fCat = filterCategory || 'all';
+
+        if (!skipPull) {
+          openModal('관리자 활동 기록', `<div class="py-12 text-center text-sm text-slate-500">접속 및 활동 기록을 불러오는 중...</div>`, { wide: true });
+          await pullActivityLogsFromFirestore();
+        }
+
+        const logs = _adminActivityLogs || [];
+        const today = getTodayStr();
+        const todayLoginUsers = new Set(logs.filter(l => l.action === 'login' && (l.date === today || String(l.at || '').startsWith(today))).map(l => l.userName));
+        const viewCount = logs.filter(l => l.action === 'view').length;
+        const writeCount = logs.filter(l => l.action === 'create' || l.action === 'update').length;
+
+        const userNames = Array.from(new Set(logs.map(l => l.userName).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'ko'));
+        const categories = Array.from(new Set(logs.map(l => l.category).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'ko'));
+
+        const filtered = logs.filter(l => {
+          if (fAction === 'write' && l.action !== 'create' && l.action !== 'update') return false;
+          if (fAction !== 'all' && fAction !== 'write' && l.action !== fAction) return false;
+          if (fUser !== 'all' && l.userName !== fUser) return false;
+          if (fCat !== 'all' && l.category !== fCat) return false;
+          return true;
+        });
+
+        const badgeFor = (act) => {
+          if (act === 'login') return '<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-[10px] font-bold">접속</span>';
+          if (act === 'view') return '<span class="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200/70 text-[10px] font-bold">열람</span>';
+          if (act === 'create') return '<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 text-[10px] font-bold">등록</span>';
+          if (act === 'update') return '<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/70 text-[10px] font-bold">수정</span>';
+          if (act === 'delete') return '<span class="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200/70 text-[10px] font-bold">삭제</span>';
+          if (act === 'export') return '<span class="px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200/70 text-[10px] font-bold">내보내기</span>';
+          return '<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">기타</span>';
+        };
+
+        const html = `
+          <div class="space-y-3">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div class="bg-indigo-50/70 rounded-xl border border-indigo-200/70 py-2.5 px-3 text-center">
+                <div class="text-[11px] font-medium text-indigo-700">오늘 접속</div>
+                <div class="text-base font-bold text-indigo-800 mt-0.5">${todayLoginUsers.size}명</div>
+              </div>
+              <div class="bg-sky-50/70 rounded-xl border border-sky-200/70 py-2.5 px-3 text-center">
+                <div class="text-[11px] font-medium text-sky-700">게시글 열람</div>
+                <div class="text-base font-bold text-sky-800 mt-0.5">${viewCount}건</div>
+              </div>
+              <div class="bg-emerald-50/70 rounded-xl border border-emerald-200/70 py-2.5 px-3 text-center">
+                <div class="text-[11px] font-medium text-emerald-700">등록·수정</div>
+                <div class="text-base font-bold text-emerald-800 mt-0.5">${writeCount}건</div>
+              </div>
+              <div class="bg-slate-50 rounded-xl border border-slate-200/80 py-2.5 px-3 text-center">
+                <div class="text-[11px] font-medium text-slate-500">전체 기록</div>
+                <div class="text-base font-bold text-slate-900 mt-0.5">${logs.length}건</div>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1">
+                ${[
+                  { id: 'all', label: '전체' },
+                  { id: 'login', label: '접속' },
+                  { id: 'view', label: '열람' },
+                  { id: 'write', label: '등록·수정' },
+                  { id: 'delete', label: '삭제' }
+                ].map(t => `
+                  <button type="button" data-act-filter="${t.id}" class="tap-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold ${fAction === t.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${t.label}</button>
+                `).join('')}
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <select id="actUserFilter" class="h-8 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700">
+                  <option value="all">전체 사용자</option>
+                  ${userNames.map(n => `<option value="${escapeHtml(n)}" ${fUser === n ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}
+                </select>
+                <select id="actCatFilter" class="h-8 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700">
+                  <option value="all">전체 분류</option>
+                  ${categories.map(c => `<option value="${escapeHtml(c)}" ${fCat === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+                </select>
+                <button type="button" id="btnRefreshActivity" class="tap-btn h-8 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1">
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>새로고침
+                </button>
+              </div>
+            </div>
+
+            ${filtered.length === 0 ? `
+              <div class="py-12 text-center text-sm text-slate-400 border border-dashed border-slate-200 rounded-2xl">
+                조건에 맞는 활동 기록이 없습니다.
+              </div>
+            ` : `
+              <div class="border border-slate-200 rounded-2xl overflow-auto max-h-[54vh] bg-white">
+                <table class="min-w-full text-xs border-collapse">
+                  <thead class="bg-slate-50 sticky top-0 z-10 text-slate-600">
+                    <tr>
+                      <th class="px-3 py-2.5 text-left font-bold border-b border-slate-200 whitespace-nowrap">일시</th>
+                      <th class="px-2.5 py-2.5 text-center font-bold border-b border-slate-200 whitespace-nowrap">구분</th>
+                      <th class="px-2.5 py-2.5 text-left font-bold border-b border-slate-200 whitespace-nowrap">사용자</th>
+                      <th class="px-2.5 py-2.5 text-left font-bold border-b border-slate-200 whitespace-nowrap">분류</th>
+                      <th class="px-3 py-2.5 text-left font-bold border-b border-slate-200">내용</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${filtered.map(l => `
+                      <tr class="hover:bg-slate-50/70">
+                        <td class="px-3 py-2 text-[11px] text-slate-500 whitespace-nowrap">${escapeHtml(formatDateTimeKo(l.at))}</td>
+                        <td class="px-2.5 py-2 text-center whitespace-nowrap">${badgeFor(l.action)}</td>
+                        <td class="px-2.5 py-2 whitespace-nowrap">
+                          <span class="font-bold text-slate-800">${escapeHtml(l.userName || '-')}</span>
+                          <span class="text-[10px] text-slate-400 ml-0.5">${escapeHtml(l.userRole || '')}</span>
+                        </td>
+                        <td class="px-2.5 py-2 text-slate-600 whitespace-nowrap">${escapeHtml(l.category || '-')}</td>
+                        <td class="px-3 py-2 text-slate-700">
+                          <span class="font-semibold">${escapeHtml(l.title || '')}</span>
+                          ${l.detail ? `<span class="text-slate-400 ml-1">· ${escapeHtml(l.detail)}</span>` : ''}
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            `}
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button type="button" id="btnCleanOldLogs" class="tap-btn px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200/80 text-xs font-bold">
+                30일 이전 기록 정리
+              </button>
+              <button type="button" id="btnCloseActivityModal" class="tap-btn px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50">
+                ← 돌아가기 (닫기)
+              </button>
+            </div>
+          </div>
+        `;
+
+        openModal('관리자 활동 기록 (접속·열람·등록)', html, { wide: true });
+
+        document.querySelectorAll('[data-act-filter]').forEach(btn => {
+          btn.addEventListener('click', () => openAdminActivityModal(btn.dataset.actFilter, fUser, fCat, true));
+        });
+        document.getElementById('actUserFilter').addEventListener('change', (e) => {
+          openAdminActivityModal(fAction, e.target.value, fCat, true);
+        });
+        document.getElementById('actCatFilter').addEventListener('change', (e) => {
+          openAdminActivityModal(fAction, fUser, e.target.value, true);
+        });
+        document.getElementById('btnRefreshActivity').addEventListener('click', () => {
+          openAdminActivityModal(fAction, fUser, fCat, false);
+        });
+        document.getElementById('btnCloseActivityModal').addEventListener('click', () => closeModal());
+        document.getElementById('btnCleanOldLogs').addEventListener('click', () => {
+          const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+          const oldItems = logs.filter(l => String(l.at || '') < cutoff);
+          if (oldItems.length === 0) {
+            showToast('30일 이전의 오래된 기록이 없습니다.');
+            return;
+          }
+          openConfirmModal('오래된 활동 기록을 정리할까요?', `30일 이전 기록 ${oldItems.length}건이 삭제됩니다.`, async () => {
+            const oldIds = new Set(oldItems.map(x => x.id));
+            _adminActivityLogs = _adminActivityLogs.filter(x => !oldIds.has(x.id));
+            state.data.activityLogs = (state.data.activityLogs || []).filter(x => !oldIds.has(x.id));
+            saveLocalData();
+            if (state.firebase.connected && state.firebase.db) {
+              await Promise.all(oldItems.map(x => state.firebase.db.collection('activityLogs').doc(x.id).delete().catch(() => {})));
+            }
+            showToast(`${oldItems.length}건의 기록이 정리되었습니다.`);
+            openAdminActivityModal(fAction, fUser, fCat, true);
+          });
+        });
+      }
+
       async function pullAllFromFirestore() {
         if (!state.firebase.connected || !state.firebase.db) return;
         const db = state.firebase.db;
@@ -1065,17 +1315,20 @@
         const pendingText = document.getElementById('pendingUserText');
         const badge = document.getElementById('currentUserBadge');
         const navBadge = document.getElementById('pendingNavBadge');
+        const adminActBtn = document.getElementById('btnAdminActivity');
 
         if (!state.currentUser) {
           gate.classList.remove('hidden');
           pendingGate.classList.add('hidden');
           badge.classList.add('hidden');
           if (navBadge) navBadge.classList.add('hidden');
+          if (adminActBtn) { adminActBtn.classList.add('hidden'); adminActBtn.classList.remove('flex'); }
         } else if (!isApproved(state.currentUser)) {
           gate.classList.add('hidden');
           pendingGate.classList.remove('hidden');
           badge.classList.add('hidden');
           if (navBadge) navBadge.classList.add('hidden');
+          if (adminActBtn) { adminActBtn.classList.add('hidden'); adminActBtn.classList.remove('flex'); }
           if (pendingText) {
             pendingText.innerHTML = `<strong>${escapeHtml(state.currentUser.name)}</strong> (${escapeHtml(state.currentUser.userId || '')}) 님의<br/>가입 신청이 접수되었습니다. 관리자 승인 후 바로 이용하실 수 있습니다.`;
           }
@@ -1094,6 +1347,15 @@
               navBadge.classList.remove('hidden');
             } else {
               navBadge.classList.add('hidden');
+            }
+          }
+          if (adminActBtn) {
+            if (isAdmin()) {
+              adminActBtn.classList.remove('hidden');
+              adminActBtn.classList.add('flex');
+            } else {
+              adminActBtn.classList.add('hidden');
+              adminActBtn.classList.remove('flex');
             }
           }
         }
@@ -1128,6 +1390,8 @@
         document.querySelectorAll('[data-nav]').forEach(btn => {
           btn.addEventListener('click', () => {
             state.activeTab = btn.dataset.nav;
+            const navMeta = NAV_ITEMS.find(x => x.id === state.activeTab);
+            if (navMeta) logActivity('view', navMeta.label, `${navMeta.label} 화면 열람`, '', `tab:${state.activeTab}`);
             renderAll();
             window.scrollTo({ top: 0, behavior: 'smooth' });
           });
@@ -1917,6 +2181,7 @@
           await Promise.all(syncTasks);
           closeModal();
           renderAll();
+          logActivity('create', isChild ? '아이들' : '선생님', '엑셀 일괄 등록', `신규 ${added}명${updated ? ` · 수정 ${updated}명` : ''}`);
           showToast(`등록 완료! 신규 ${added}명${updated ? ` · 수정 ${updated}명` : ''}`);
         });
       }
@@ -1968,6 +2233,7 @@
           closeModal();
           renderAttendanceSection('child');
           if (window.lucide) window.lucide.createIcons();
+          logActivity('create', '출석', `방문 출석 추가: ${name}`, dateStr);
           showToast(`${name} 방문 출석이 기록되었습니다.`);
         });
       }
@@ -2357,6 +2623,7 @@
               ? (activeMokjang === '전체' ? '아이들' : `아이들_${activeMokjang}`)
               : '선생님';
             XLSX.writeFile(wb, `유치부_${year}년_${fileLabel}_출결현황.xlsx`);
+            logActivity('export', '출석', `${year}년 ${fileLabel} 출결현황 엑셀 내보내기`, '');
             showToast(`${year}년 출결현황 엑셀 파일이 저장되었습니다.`);
           } catch (err) {
             console.error(err);
@@ -2368,6 +2635,7 @@
       function openChildYearlyStatsModal(childId, targetYear) {
         const child = state.data.children.find(c => c.id === childId);
         if (!child) return;
+        logActivity('view', '출석', `${child.name} 연도별 출결 열람`, `${targetYear || new Date().getFullYear()}년`, `cstats:${childId}:${targetYear || new Date().getFullYear()}`);
 
         const year = targetYear || new Date().getFullYear();
         const attRoot = state.data.childAttendance || {};
@@ -2935,9 +3203,11 @@
                 if (isChild) {
                   state.data.children = state.data.children.filter(x => x.id !== existing.id);
                   deleteRemoteDoc('children', existing.id);
+                  logActivity('delete', '아이들', `${existing.name} 삭제`, existing.mokjang || '');
                 } else {
                   state.data.teachers = state.data.teachers.filter(x => x.id !== existing.id);
                   deleteRemoteDoc('teachers', existing.id);
+                  logActivity('delete', '선생님', `${existing.name} 삭제`, existing.role || '');
                 }
                 saveLocalData();
                 closeModal();
@@ -2979,6 +3249,7 @@
               state.data.children.push(record);
             }
             syncDoc('children', record.id, record);
+            logActivity(existing ? 'update' : 'create', '아이들', `${record.name} ${existing ? '정보 수정' : '신규 등록'}`, record.mokjang || '');
           } else {
             const record = {
               id: existing ? existing.id : uid('t'),
@@ -2998,6 +3269,7 @@
               state.data.teachers.push(record);
             }
             syncDoc('teachers', record.id, record);
+            logActivity(existing ? 'update' : 'create', '선생님', `${record.name} ${existing ? '정보 수정' : '신규 등록'}`, record.role || '');
           }
 
           saveLocalData();
@@ -3360,6 +3632,7 @@
             openConfirmModal('주간 계획을 삭제할까요?', existing.title, () => {
               state.data.weeklyPlans = state.data.weeklyPlans.filter(x => x.id !== existing.id);
               deleteRemoteDoc('weeklyPlans', existing.id);
+              logActivity('delete', '주간 계획', existing.title || '주간 계획 삭제', existing.date || '');
               saveLocalData();
               closeModal();
               renderPlans();
@@ -3387,6 +3660,7 @@
             state.data.weeklyPlans.push(rec);
           }
           syncDoc('weeklyPlans', rec.id, rec);
+          logActivity(existing ? 'update' : 'create', '주간 계획', rec.title || '주간 계획', rec.date || '');
           saveLocalData();
           closeModal();
           renderPlans();
@@ -3445,6 +3719,7 @@
             openConfirmModal('연간 계획을 삭제할까요?', existing.title, () => {
               state.data.annualPlans = state.data.annualPlans.filter(x => x.id !== existing.id);
               deleteRemoteDoc('annualPlans', existing.id);
+              logActivity('delete', '연간 계획', existing.title || '연간 계획 삭제', `${existing.month || ''}월`);
               saveLocalData();
               closeModal();
               renderPlans();
@@ -3471,6 +3746,7 @@
             state.data.annualPlans.push(rec);
           }
           syncDoc('annualPlans', rec.id, rec);
+          logActivity(existing ? 'update' : 'create', '연간 계획', rec.title || '연간 계획', `${rec.month || ''}월${rec.day ? ' ' + rec.day + '일' : ''}`);
           saveLocalData();
           closeModal();
           renderPlans();
@@ -3727,6 +4003,7 @@
             openConfirmModal('기도제목을 삭제할까요?', existing.targetName || '유치부 공통', () => {
               state.data.prayers = (state.data.prayers || []).filter(x => x.id !== existing.id);
               deleteRemoteDoc('prayers', existing.id);
+              logActivity('delete', '기도제목', existing.targetName || '유치부 공통', '');
               saveLocalData();
               closeModal();
               renderPrayers();
@@ -3762,6 +4039,7 @@
             state.data.prayers.push(rec);
           }
           syncDoc('prayers', rec.id, rec);
+          logActivity(existing ? 'update' : 'create', '기도제목', rec.targetName || '유치부 공통', (rec.content || '').slice(0, 40));
           saveLocalData();
           closeModal();
           renderPrayers();
@@ -3821,6 +4099,12 @@
 
         const html = `
           <div class="space-y-4 text-sm">
+            ${isAdmin() ? `
+              <button type="button" id="btnSettingsOpenActivity" class="tap-btn w-full flex items-center justify-between px-4 py-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 text-indigo-800 text-xs font-bold">
+                <span class="flex items-center gap-2"><i data-lucide="activity" class="w-4 h-4"></i>관리자 활동 기록 (접속·게시글 열람·등록)</span>
+                <i data-lucide="chevron-right" class="w-4 h-4"></i>
+              </button>
+            ` : ''}
             <div class="p-3.5 rounded-xl ${state.firebase.connected ? 'bg-emerald-50 border border-emerald-200 text-emerald-800' : 'bg-amber-50 border border-amber-200 text-amber-800'} text-xs leading-relaxed">
               ${state.firebase.connected
                 ? '<strong>Firebase Firestore에 연결되어 있습니다.</strong> 출석 체크, 명부, 계획 변경 시 실시간으로 클라우드에 저장됩니다.'
@@ -3895,6 +4179,8 @@
           </div>
         `;
         openModal('설정 · 계정 및 Firebase 관리', html);
+        const setActBtn = document.getElementById('btnSettingsOpenActivity');
+        if (setActBtn) setActBtn.addEventListener('click', () => openAdminActivityModal('all', 'all', 'all', false));
         const closeFooterBtn = document.getElementById('btnCloseSettingsFooter');
         if (closeFooterBtn) closeFooterBtn.addEventListener('click', closeModal);
 
@@ -4157,6 +4443,7 @@
             await pullAllFromFirestore();
             updateAuthUI();
             renderAll();
+            logActivity('login', '접속', '로그인', '이메일 로그인');
             showToast(`${profile.name}님 환영합니다!`);
           } catch (err) {
             loginError.textContent = authErrorKo(err);
@@ -4177,6 +4464,7 @@
         try { localStorage.setItem(SESSION_KEY, JSON.stringify({ id: acc.id })); } catch (_) {}
         updateAuthUI();
         renderAll();
+        logActivity('login', '접속', '로그인', '로컬 로그인');
         showToast(`${acc.name}님 환영합니다!`);
       });
 
@@ -4320,6 +4608,8 @@
         showToast('아직 관리자 승인 대기 중입니다.');
       });
 
+      const btnAdminAct = document.getElementById('btnAdminActivity');
+      if (btnAdminAct) btnAdminAct.addEventListener('click', () => openAdminActivityModal('all', 'all', 'all', false));
       document.getElementById('btnOpenSettings').addEventListener('click', openSettingsModal);
       document.getElementById('btnCloseModal').addEventListener('click', closeModal);
       document.getElementById('modalBackdrop').addEventListener('click', (e) => {
