@@ -261,7 +261,7 @@
     (function () {
       'use strict';
 
-      const APP_VERSION = 'v2.8';
+      const APP_VERSION = 'v3.1';
       const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
@@ -342,15 +342,12 @@
 
       function calcAgeLabel(birthDateStr) {
         if (!birthDateStr) return '';
-        const parts = String(birthDateStr).split('-').map(Number);
-        if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return '';
-        const [by, bm, bd] = parts;
+        const by = Number(String(birthDateStr).slice(0, 4));
+        if (!by || by < 1900) return '';
         const today = new Date();
-        let age = today.getFullYear() - by;
-        const hasPassed = (today.getMonth() + 1 > bm) || (today.getMonth() + 1 === bm && today.getDate() >= bd);
-        if (!hasPassed) age -= 1;
-        if (age < 0 || age > 120) return '';
-        return `만 ${age}세`;
+        const age = today.getFullYear() - by + 1; // 과거 한국나이(세는 나이)
+        if (age < 1 || age > 120) return '';
+        return `${age}세`;
       }
 
       function shiftDate(dateStr, diffDays) {
@@ -1155,9 +1152,17 @@
                 <h2 class="text-base font-bold text-slate-900">${titleText}</h2>
                 <p class="text-xs text-slate-500 mt-0.5">${formatDateKo(dateStr)}</p>
               </div>
-              <button type="button" id="${type}-mark-all" class="tap-btn px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold border border-emerald-200/70">
-                전체 출석
-              </button>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" id="${type}-mark-all" class="tap-btn px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold border border-emerald-200/70">
+                  전체 출석
+                </button>
+                <button type="button" id="${type}-mark-all-absent" class="tap-btn px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold border border-rose-200/70">
+                  전체 결석
+                </button>
+                <button type="button" id="${type}-group-sms" title="연락처 복사 및 단체 문자" class="tap-btn p-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200/70">
+                  <i data-lucide="message-square" class="w-4 h-4"></i>
+                </button>
+              </div>
             </div>
             <div class="flex items-center gap-2">
               <button type="button" id="${type}-prev-day" class="tap-btn w-9 h-9 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-600">
@@ -1173,8 +1178,8 @@
             </div>
           </div>
 
-          <!-- 요약 통계 -->
-          <div class="grid grid-cols-4 gap-2 mb-3">
+          <!-- 요약 통계 (전체 / 출석 / 결석) -->
+          <div class="grid grid-cols-3 gap-2 mb-2">
             <div class="bg-white rounded-xl border border-slate-200/80 py-2.5 text-center">
               <div class="text-[11px] font-medium text-slate-500">전체</div>
               <div class="text-lg font-bold text-slate-900 leading-tight mt-0.5">${list.length}</div>
@@ -1187,11 +1192,8 @@
               <div class="text-[11px] font-medium text-rose-700">결석</div>
               <div class="text-lg font-bold text-rose-700 leading-tight mt-0.5">${absentCount}</div>
             </div>
-            <div class="bg-slate-50 rounded-xl border border-slate-200/80 py-2.5 text-center">
-              <div class="text-[11px] font-medium text-slate-500">미체크</div>
-              <div class="text-lg font-bold text-slate-600 leading-tight mt-0.5">${uncheckedCount}</div>
-            </div>
           </div>
+          ${uncheckedCount > 0 ? `<div class="text-[11px] text-slate-400 text-right mb-2.5 pr-1">아직 선택 안 된 인원: <strong class="text-slate-600">${uncheckedCount}명</strong></div>` : '<div class="mb-3"></div>'}
 
           <!-- 검색 & 필터 -->
           <div class="mb-3 space-y-2">
@@ -1276,6 +1278,22 @@
           showToast(`${filtered.length}명 전체 출석 처리되었습니다.`);
         });
 
+        container.querySelector(`#${type}-group-sms`).addEventListener('click', () => {
+          openGroupSmsModal(type, dateStr);
+        });
+
+        container.querySelector(`#${type}-mark-all-absent`).addEventListener('click', () => {
+          if (filtered.length === 0) return;
+          const store = isChild ? state.data.childAttendance : state.data.teacherAttendance;
+          if (!store[dateStr]) store[dateStr] = {};
+          filtered.forEach(p => { store[dateStr][p.id] = 'absent'; });
+          saveLocalData();
+          syncDoc(isChild ? 'childAttendance' : 'teacherAttendance', dateStr, store[dateStr]);
+          renderAttendanceSection(type);
+          if (window.lucide) window.lucide.createIcons();
+          showToast(`${filtered.length}명 전체 결석 처리되었습니다.`);
+        });
+
         const searchEl = container.querySelector(`#${type}-search`);
         let attComposing = false;
         const applyAttSearch = (val) => {
@@ -1325,11 +1343,7 @@
             const val = btn.dataset.attVal;
             const store = isChild ? state.data.childAttendance : state.data.teacherAttendance;
             if (!store[dateStr]) store[dateStr] = {};
-            if (store[dateStr][id] === val) {
-              delete store[dateStr][id]; // 같은 버튼 다시 누르면 미체크 해제
-            } else {
-              store[dateStr][id] = val;
-            }
+            store[dateStr][id] = val;
             saveLocalData();
             syncDoc(isChild ? 'childAttendance' : 'teacherAttendance', dateStr, store[dateStr]);
             renderAttendanceSection(type);
@@ -1363,6 +1377,11 @@
               </button>
             </div>
             <div class="flex items-center gap-1.5">
+              <button type="button" id="btnGroupSmsRoster" class="tap-btn flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-sm">
+                <i data-lucide="message-square" class="w-4 h-4 text-sky-600"></i>
+                <span class="hidden sm:inline">연락처·단체문자</span>
+                <span class="sm:hidden">문자</span>
+              </button>
               <button type="button" id="btnBulkImport" class="tap-btn flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-sm">
                 <i data-lucide="file-spreadsheet" class="w-4 h-4 text-emerald-600"></i>
                 <span class="hidden sm:inline">엑셀 일괄등록</span>
@@ -1465,6 +1484,10 @@
         rSearchEl.addEventListener('input', (e) => {
           if (rComposing || e.isComposing) return;
           applyRosterSearch(e.target.value);
+        });
+
+        container.querySelector('#btnGroupSmsRoster').addEventListener('click', () => {
+          openGroupSmsModal(isChild ? 'child' : 'teacher', isChild ? state.childDate : state.teacherDate);
         });
 
         container.querySelector('#btnBulkImport').addEventListener('click', () => {
@@ -1951,6 +1974,200 @@
         document.getElementById('statsYearSelect').addEventListener('change', (e) => {
           openChildYearlyStatsModal(childId, Number(e.target.value));
         });
+      }
+
+      // 연락처 복사 및 단체 문자(SMS) 모달
+      function openGroupSmsModal(type, dateStr) {
+        const isChild = type === 'child';
+        const list = (isChild ? state.data.children : state.data.teachers) || [];
+        const attMap = ((isChild ? state.data.childAttendance : state.data.teacherAttendance) || {})[dateStr] || {};
+        const hasPhone = list.filter(p => String(isChild ? (p.parentPhone || '') : (p.phone || '')).replace(/\D/g, '').length >= 8);
+
+        let statusFilter = 'all'; // all | present | absent
+        let groupFilter = '전체';
+        const selectedIds = new Set(hasPhone.map(p => p.id));
+
+        const groupsSet = new Set(['전체']);
+        hasPhone.forEach(p => groupsSet.add(p.mokjang || (isChild ? '미지정' : (p.role || '미지정'))));
+        const groups = Array.from(groupsSet);
+
+        const getFiltered = () => hasPhone.filter(p => {
+          const st = attMap[p.id] || '';
+          const matchStatus = statusFilter === 'all' || st === statusFilter;
+          const g = p.mokjang || (isChild ? '미지정' : (p.role || '미지정'));
+          const matchGroup = groupFilter === '전체' || g === groupFilter;
+          return matchStatus && matchGroup;
+        }).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko'));
+
+        const cleanPhone = (p) => String(isChild ? (p.parentPhone || '') : (p.phone || '')).replace(/[^\d]/g, '');
+
+        const renderSmsBody = () => {
+          const filtered = getFiltered();
+          const chosenPhones = [];
+          const seen = new Set();
+          filtered.forEach(p => {
+            if (!selectedIds.has(p.id)) return;
+            const num = cleanPhone(p);
+            if (num && !seen.has(num)) {
+              seen.add(num);
+              chosenPhones.push(num);
+            }
+          });
+
+          const listWrap = document.getElementById('smsListWrap');
+          const countEl = document.getElementById('smsSelectedCount');
+          const copyBtn = document.getElementById('btnSmsCopy');
+          const sendBtn = document.getElementById('btnSmsOpen');
+
+          if (countEl) countEl.textContent = `선택됨 ${chosenPhones.length}건 (중복 번호 자동 제외)`;
+          if (copyBtn) copyBtn.disabled = chosenPhones.length === 0;
+          if (sendBtn) sendBtn.disabled = chosenPhones.length === 0;
+
+          if (listWrap) {
+            if (filtered.length === 0) {
+              listWrap.innerHTML = `<div class="py-6 text-center text-xs text-slate-400">조건에 맞는 연락처가 없습니다.</div>`;
+            } else {
+              listWrap.innerHTML = filtered.map(p => {
+                const rawPhone = isChild ? p.parentPhone : p.phone;
+                const st = attMap[p.id];
+                const stBadge = st === 'present'
+                  ? '<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">출석</span>'
+                  : st === 'absent'
+                  ? '<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-600 text-[10px] font-bold">결석</span>'
+                  : '';
+                return `
+                  <label class="flex items-center gap-2.5 px-3 py-2 cursor-pointer hover:bg-slate-50">
+                    <input type="checkbox" data-sms-chk="${p.id}" ${selectedIds.has(p.id) ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5">
+                        <span class="text-xs font-bold text-slate-800">${escapeHtml(p.name)}</span>
+                        ${stBadge}
+                      </div>
+                      <div class="text-[11px] text-slate-500">${escapeHtml(rawPhone)}${p.mokjang ? ' · ' + escapeHtml(p.mokjang) : ''}</div>
+                    </div>
+                  </label>
+                `;
+              }).join('');
+              listWrap.querySelectorAll('[data-sms-chk]').forEach(chk => {
+                chk.addEventListener('change', () => {
+                  if (chk.checked) selectedIds.add(chk.dataset.smsChk);
+                  else selectedIds.delete(chk.dataset.smsChk);
+                  renderSmsBody();
+                });
+              });
+            }
+          }
+
+          document.querySelectorAll('[data-sms-status]').forEach(btn => {
+            const active = btn.dataset.smsStatus === statusFilter;
+            btn.className = `tap-btn px-2.5 py-1 rounded-lg text-[11px] font-bold ${active ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'}`;
+          });
+          document.querySelectorAll('[data-sms-group]').forEach(btn => {
+            const active = btn.dataset.smsGroup === groupFilter;
+            btn.className = `tap-btn shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${active ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600 border-slate-200'}`;
+          });
+
+          window.__yuchibuSmsPhones = chosenPhones;
+        };
+
+        const html = `
+          <div class="space-y-3">
+            <div class="text-[11px] text-slate-500">
+              ${formatDateKo(dateStr)} 기준 · ${isChild ? '부모님 연락처' : '선생님 연락처'} (${hasPhone.length}명 등록됨)
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex bg-slate-100 p-0.5 rounded-xl">
+                <button type="button" data-sms-status="all" class="tap-btn px-2.5 py-1 rounded-lg text-[11px] font-bold">전체</button>
+                <button type="button" data-sms-status="present" class="tap-btn px-2.5 py-1 rounded-lg text-[11px] font-bold">출석자</button>
+                <button type="button" data-sms-status="absent" class="tap-btn px-2.5 py-1 rounded-lg text-[11px] font-bold">결석자</button>
+              </div>
+              <div class="flex gap-1.5 text-[11px] font-bold">
+                <button type="button" id="btnSmsSelectAll" class="text-emerald-700 hover:underline">전체 선택</button>
+                <span class="text-slate-300">|</span>
+                <button type="button" id="btnSmsClearAll" class="text-slate-500 hover:underline">선택 해제</button>
+              </div>
+            </div>
+
+            ${groups.length > 2 ? `
+              <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                ${groups.map(g => `<button type="button" data-sms-group="${escapeHtml(g)}" class="tap-btn shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold border">${escapeHtml(g)}</button>`).join('')}
+              </div>
+            ` : ''}
+
+            <div id="smsListWrap" class="max-h-52 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white"></div>
+
+            <div>
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">보낼 문자 내용 <span class="font-normal text-slate-400">(선택 · 미리 적어가기)</span></label>
+              <textarea id="smsMessageBody" rows="2" placeholder="예: [유치부 안내] 이번 주 주일예배는 오전 11시입니다." class="w-full p-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30"></textarea>
+            </div>
+
+            <div class="text-[11px] font-semibold text-slate-600" id="smsSelectedCount">선택됨 0건</div>
+
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <button type="button" id="btnSmsCopy" class="tap-btn h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-800 text-xs font-bold inline-flex items-center justify-center gap-1.5">
+                <i data-lucide="copy" class="w-3.5 h-3.5 text-emerald-600"></i>
+                <span>번호 복사</span>
+              </button>
+              <button type="button" id="btnSmsOpen" class="tap-btn h-10 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5">
+                <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                <span>단체 문자 열기</span>
+              </button>
+            </div>
+            <p class="text-[10px] text-slate-400 leading-relaxed">
+              휴대폰 기본 문자 앱이 열리며 수신자와 문구가 자동 입력됩니다. 통신사·기종에 따라 한 번에 보낼 수 있는 인원 제한이 있으면 <strong>번호 복사</strong>를 이용해 나눠 보내세요.
+            </p>
+          </div>
+        `;
+
+        openModal(isChild ? '부모님 연락처 · 단체 문자' : '선생님 연락처 · 단체 문자', html);
+
+        document.querySelectorAll('[data-sms-status]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            statusFilter = btn.dataset.smsStatus;
+            const filtered = getFiltered();
+            filtered.forEach(p => selectedIds.add(p.id));
+            renderSmsBody();
+          });
+        });
+        document.querySelectorAll('[data-sms-group]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            groupFilter = btn.dataset.smsGroup;
+            renderSmsBody();
+          });
+        });
+        document.getElementById('btnSmsSelectAll').addEventListener('click', () => {
+          getFiltered().forEach(p => selectedIds.add(p.id));
+          renderSmsBody();
+        });
+        document.getElementById('btnSmsClearAll').addEventListener('click', () => {
+          getFiltered().forEach(p => selectedIds.delete(p.id));
+          renderSmsBody();
+        });
+        document.getElementById('btnSmsCopy').addEventListener('click', () => {
+          const phones = window.__yuchibuSmsPhones || [];
+          if (phones.length === 0) return;
+          const text = phones.join(', ');
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(() => showToast(`${phones.length}개 번호가 복사되었습니다!`)).catch(() => fallbackCopy(text));
+          } else {
+            fallbackCopy(text);
+          }
+        });
+        document.getElementById('btnSmsOpen').addEventListener('click', () => {
+          const phones = window.__yuchibuSmsPhones || [];
+          if (phones.length === 0) return;
+          const bodyText = (document.getElementById('smsMessageBody')?.value || '').trim();
+          const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+          const sep = isIOS ? '&' : '?';
+          const joined = phones.join(',');
+          const href = bodyText
+            ? `sms:${joined}${sep}body=${encodeURIComponent(bodyText)}`
+            : `sms:${joined}`;
+          window.location.href = href;
+        });
+
+        renderSmsBody();
       }
 
       // 아이들 / 선생님 등록·수정 모달
