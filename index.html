@@ -100,10 +100,15 @@
           <label class="block text-xs font-semibold text-slate-700 mb-1">비밀번호 * (6자 이상)</label>
           <input type="password" name="password" required minlength="6" autocomplete="new-password" placeholder="영문/숫자 6자 이상" class="w-full h-10 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
         </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">관리자 가입 비밀번호 <span class="text-slate-400 font-normal">(선택)</span></label>
-          <input type="password" name="adminCode" placeholder="입력 시 관리자 권한으로 가입" class="w-full h-10 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
-          <p class="text-[11px] text-slate-400 mt-1">비워두면 관리자 승인 후 이용하실 수 있습니다.</p>
+        <div class="pt-0.5">
+          <label class="flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer select-none">
+            <input type="checkbox" id="isAdminSignupCheck" class="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+            <span>관리자로 가입하기</span>
+          </label>
+          <div id="adminCodeWrap" class="hidden mt-2">
+            <input type="password" name="adminCode" id="signupAdminCode" placeholder="관리자 가입 비밀번호 입력" class="w-full h-10 px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+          </div>
+          <p class="text-[11px] text-slate-400 mt-1">일반 선생님 가입은 관리자 승인 후 이용하실 수 있습니다.</p>
         </div>
         <p id="signupError" class="hidden text-xs font-medium text-rose-600 leading-relaxed"></p>
         <button type="submit" class="tap-btn w-full h-11 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold shadow-sm">가입하고 시작하기</button>
@@ -214,7 +219,7 @@
     (function () {
       'use strict';
 
-      const APP_VERSION = 'v2.2';
+      const APP_VERSION = 'v2.3';
       const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
@@ -3089,6 +3094,17 @@
         showToast(`${acc.name}님 환영합니다!`);
       });
 
+      const isAdminSignupCheck = document.getElementById('isAdminSignupCheck');
+      const adminCodeWrap = document.getElementById('adminCodeWrap');
+      const signupAdminCode = document.getElementById('signupAdminCode');
+      if (isAdminSignupCheck && adminCodeWrap && signupAdminCode) {
+        isAdminSignupCheck.addEventListener('change', () => {
+          adminCodeWrap.classList.toggle('hidden', !isAdminSignupCheck.checked);
+          if (!isAdminSignupCheck.checked) signupAdminCode.value = '';
+          else signupAdminCode.focus();
+        });
+      }
+
       signupForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         signupError.classList.add('hidden');
@@ -3097,7 +3113,7 @@
         const email = String(fd.get('email') || '').trim();
         const phone = String(fd.get('phone') || '').trim();
         const password = String(fd.get('password') || '');
-        const adminCode = String(fd.get('adminCode') || '').trim();
+        const adminCode = (isAdminSignupCheck && isAdminSignupCheck.checked) ? String(fd.get('adminCode') || '').trim() : '';
 
         let role = 'teacher';
         if (adminCode) {
