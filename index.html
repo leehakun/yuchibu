@@ -261,7 +261,7 @@
     (function () {
       'use strict';
 
-      const APP_VERSION = 'v2.7';
+      const APP_VERSION = 'v2.8';
       const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
@@ -736,19 +736,47 @@
       }
 
       // 모달
+      let modalHistoryPushed = false;
+
       function openModal(title, bodyHtml) {
+        const backdrop = document.getElementById('modalBackdrop');
+        const wasHidden = backdrop.classList.contains('hidden');
         document.getElementById('modalTitle').textContent = title;
         document.getElementById('modalBody').innerHTML = bodyHtml;
-        document.getElementById('modalBackdrop').classList.remove('hidden');
+        backdrop.classList.remove('hidden');
         document.body.style.overflow = 'hidden';
+        if (wasHidden && !modalHistoryPushed) {
+          try {
+            window.history.pushState({ yuchibuModal: true }, '');
+            modalHistoryPushed = true;
+          } catch (_) {}
+        }
         if (window.lucide) window.lucide.createIcons();
       }
 
-      function closeModal() {
+      function closeModal(fromPopState) {
         document.getElementById('modalBackdrop').classList.add('hidden');
         document.getElementById('modalBody').innerHTML = '';
         document.body.style.overflow = '';
+        if (modalHistoryPushed) {
+          modalHistoryPushed = false;
+          if (!fromPopState && window.history.state && window.history.state.yuchibuModal) {
+            try { window.history.back(); } catch (_) {}
+          }
+        }
       }
+
+      window.addEventListener('popstate', () => {
+        const cropBd = document.getElementById('cropModalBackdrop');
+        if (cropBd && !cropBd.classList.contains('hidden')) {
+          cropBd.classList.add('hidden');
+          return;
+        }
+        const bd = document.getElementById('modalBackdrop');
+        if (bd && !bd.classList.contains('hidden')) {
+          closeModal(true);
+        }
+      });
 
       // 이미지 자동 리사이즈 및 압축 (가로/세로 최대 180px, JPEG 0.72 -> 약 10~25KB Base64)
       function compressImageFile(file) {
@@ -3032,9 +3060,18 @@
                 </ol>
               </details>
             </div>
+
+            <div class="border-t border-slate-100 pt-3.5">
+              <button type="button" id="btnCloseSettingsFooter" class="tap-btn w-full h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-bold flex items-center justify-center gap-1.5">
+                <i data-lucide="arrow-left" class="w-4 h-4"></i>
+                <span>돌아가기 (닫기)</span>
+              </button>
+            </div>
           </div>
         `;
         openModal('설정 · 계정 및 Firebase 관리', html);
+        const closeFooterBtn = document.getElementById('btnCloseSettingsFooter');
+        if (closeFooterBtn) closeFooterBtn.addEventListener('click', closeModal);
 
         document.getElementById('changeAdminPwForm').addEventListener('submit', async (e) => {
           e.preventDefault();
