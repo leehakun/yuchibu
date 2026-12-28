@@ -3711,6 +3711,7 @@
                   <div class="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs text-slate-600">
                     ${w.scripture ? `<div><span class="font-semibold text-slate-700">말씀:</span> ${escapeHtml(w.scripture)}</div>` : ''}
                     ${w.leader ? `<div><span class="font-semibold text-slate-700">진행/설교:</span> ${escapeHtml(w.leader)}</div>` : ''}
+                    ${w.prayerLeader ? `<div><span class="font-semibold text-slate-700">대표기도:</span> ${escapeHtml(w.prayerLeader)}</div>` : ''}
                     ${w.supplies ? `<div class="sm:col-span-2"><span class="font-semibold text-slate-700">준비물:</span> ${escapeHtml(w.supplies)}</div>` : ''}
                     ${w.notes ? `<div class="sm:col-span-2 text-slate-500">메모: ${escapeHtml(w.notes)}</div>` : ''}
                   </div>
@@ -3807,9 +3808,18 @@
               <label class="block text-xs font-semibold text-slate-700 mb-1">주제/제목 *</label>
               <input type="text" name="title" required value="${escapeHtml(existing?.title || '')}" placeholder="예: 예수님과 함께 기뻐해요" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
             </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">말씀 본문</label>
-              <input type="text" name="scripture" value="${escapeHtml(existing?.scripture || '')}" placeholder="예: 빌립보서 4:4" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">말씀 본문</label>
+                <input type="text" name="scripture" value="${escapeHtml(existing?.scripture || '')}" placeholder="예: 빌립보서 4:4" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">대표기도</label>
+                <input type="text" name="prayerLeader" list="teacherNameDatalist" value="${escapeHtml(existing?.prayerLeader || '')}" placeholder="예: 김은혜 선생님" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+                <datalist id="teacherNameDatalist">
+                  ${(state.data.teachers || []).map(t => `<option value="${escapeHtml(t.name)}"></option>`).join('')}
+                </datalist>
+              </div>
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 mb-1">준비물</label>
@@ -3854,6 +3864,7 @@
             title: String(fd.get('title') || '').trim(),
             scripture: String(fd.get('scripture') || '').trim(),
             leader: String(fd.get('leader') || '').trim(),
+            prayerLeader: String(fd.get('prayerLeader') || '').trim(),
             supplies: String(fd.get('supplies') || '').trim(),
             notes: String(fd.get('notes') || '').trim()
           };
