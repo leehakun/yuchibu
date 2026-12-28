@@ -73,6 +73,9 @@
         </div>
         <p id="loginError" class="hidden text-xs font-medium text-rose-600 leading-relaxed"></p>
         <button type="submit" class="tap-btn w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm">로그인</button>
+        <div class="text-center">
+          <button type="button" id="btnForgotPassword" class="text-xs font-medium text-slate-500 hover:text-emerald-700 hover:underline py-1">비밀번호를 잊으셨나요?</button>
+        </div>
         <div class="text-[11px] text-slate-500 text-center bg-slate-50 rounded-xl p-2.5 border border-slate-100 leading-relaxed">
           처음이신가요? 위 <strong>회원가입</strong> 탭에서 이메일로 가입해 주세요.
         </div>
@@ -179,11 +182,14 @@
 
     <!-- 4. 주간/연간 계획 -->
     <section id="view-plans" class="hidden fade-in"></section>
+
+    <!-- 5. 기도제목 -->
+    <section id="view-prayers" class="hidden fade-in"></section>
   </main>
 
   <!-- 모바일 하단 내비게이션 -->
   <nav class="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 nav-safe-pb">
-    <div class="grid grid-cols-4 h-16" id="mobileNav"></div>
+    <div class="grid grid-cols-5 h-16" id="mobileNav"></div>
   </nav>
 
   <!-- 공용 모달 백드롭 -->
@@ -206,7 +212,7 @@
     (function () {
       'use strict';
 
-      const APP_VERSION = 'v1.8';
+      const APP_VERSION = 'v2.1';
       const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
@@ -231,10 +237,11 @@
       };
 
       const NAV_ITEMS = [
-        { id: 'child-attendance', label: '아이들 출석', icon: 'smile' },
-        { id: 'teacher-attendance', label: '선생님 출석', icon: 'user-check' },
-        { id: 'roster', label: '명부·등록', icon: 'users' },
-        { id: 'plans', label: '주간/연간', icon: 'calendar-days' }
+        { id: 'child-attendance', label: '아이들 출석', mobileLabel: '아이들', icon: 'smile' },
+        { id: 'teacher-attendance', label: '선생님 출석', mobileLabel: '선생님', icon: 'user-check' },
+        { id: 'roster', label: '명부·등록', mobileLabel: '명부', icon: 'users' },
+        { id: 'plans', label: '주간/연간', mobileLabel: '계획', icon: 'calendar-days' },
+        { id: 'prayers', label: '기도제목', mobileLabel: '기도', icon: 'heart-handshake' }
       ];
 
       const AVATAR_COLORS = [
@@ -370,6 +377,8 @@
               t_demo_1: 'present'
             }
           },
+          childAttendanceNotes: {},
+          teacherAttendanceNotes: {},
           weeklyPlans: [
             {
               id: 'w_demo_1',
@@ -393,6 +402,18 @@
               role: 'admin',
               passwordHash: DEFAULT_1234_HASH,
               createdAt: today
+            }
+          ],
+          prayers: [
+            {
+              id: 'p_demo_1',
+              targetType: 'child',
+              targetName: '김하은',
+              date: today,
+              content: '감기 빨리 낫고 주일 예배에 기쁘게 참석할 수 있도록',
+              status: 'praying',
+              authorName: '관리자',
+              authorId: 'u_admin'
             }
           ],
           annualPlans: [
@@ -440,6 +461,8 @@
         rosterSearch: '',
         planSubTab: 'weekly',
         annualFilterMonth: 0, // 0 = 전체
+        prayerFilterType: 'all', // all | child | teacher | general
+        prayerFilterStatus: 'all', // all | praying | answered
         data: createDefaultData(),
         currentUser: null,
         firebase: {
@@ -582,13 +605,16 @@
       async function pullAllFromFirestore() {
         if (!state.firebase.connected || !state.firebase.db) return;
         const db = state.firebase.db;
-        const [cSnap, tSnap, wSnap, aSnap, caSnap, taSnap, uSnap, sDoc] = await Promise.all([
+        const [cSnap, tSnap, wSnap, aSnap, pSnap, caSnap, taSnap, canSnap, tanSnap, uSnap, sDoc] = await Promise.all([
           db.collection('children').get(),
           db.collection('teachers').get(),
           db.collection('weeklyPlans').get(),
           db.collection('annualPlans').get(),
+          db.collection('prayers').get(),
           db.collection('childAttendance').get(),
           db.collection('teacherAttendance').get(),
+          db.collection('childAttendanceNotes').get(),
+          db.collection('teacherAttendanceNotes').get(),
           db.collection('accounts').get(),
           db.collection('appSettings').doc('config').get()
         ]);
@@ -597,14 +623,19 @@
         const teachers = tSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const weeklyPlans = wSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const annualPlans = aSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const prayers = pSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const accounts = uSnap.docs.length > 0 ? uSnap.docs.map(d => ({ id: d.id, ...d.data() })) : (state.data.accounts || defs.accounts);
         const appSettings = sDoc.exists ? sDoc.data() : (state.data.appSettings || defs.appSettings);
         const childAttendance = {};
         caSnap.docs.forEach(d => { childAttendance[d.id] = d.data() || {}; });
         const teacherAttendance = {};
         taSnap.docs.forEach(d => { teacherAttendance[d.id] = d.data() || {}; });
+        const childAttendanceNotes = {};
+        canSnap.docs.forEach(d => { childAttendanceNotes[d.id] = d.data() || {}; });
+        const teacherAttendanceNotes = {};
+        tanSnap.docs.forEach(d => { teacherAttendanceNotes[d.id] = d.data() || {}; });
 
-        state.data = { children, teachers, weeklyPlans, annualPlans, childAttendance, teacherAttendance, accounts, appSettings };
+        state.data = { children, teachers, weeklyPlans, annualPlans, prayers, childAttendance, teacherAttendance, childAttendanceNotes, teacherAttendanceNotes, accounts, appSettings };
         if (state.currentUser) {
           state.currentUser = state.data.accounts.find(a => a.id === state.currentUser.id) || state.currentUser;
         }
@@ -619,6 +650,7 @@
         state.data.teachers.forEach(t => tasks.push(syncDoc('teachers', t.id, t)));
         state.data.weeklyPlans.forEach(w => tasks.push(syncDoc('weeklyPlans', w.id, w)));
         state.data.annualPlans.forEach(a => tasks.push(syncDoc('annualPlans', a.id, a)));
+        (state.data.prayers || []).forEach(p => tasks.push(syncDoc('prayers', p.id, p)));
         (state.data.accounts || []).forEach(u => tasks.push(syncDoc('accounts', u.id, u)));
         if (state.data.appSettings) tasks.push(syncDoc('appSettings', 'config', state.data.appSettings));
         Object.entries(state.data.childAttendance).forEach(([date, map]) => {
@@ -626,6 +658,12 @@
         });
         Object.entries(state.data.teacherAttendance).forEach(([date, map]) => {
           tasks.push(syncDoc('teacherAttendance', date, map));
+        });
+        Object.entries(state.data.childAttendanceNotes || {}).forEach(([date, map]) => {
+          tasks.push(syncDoc('childAttendanceNotes', date, map));
+        });
+        Object.entries(state.data.teacherAttendanceNotes || {}).forEach(([date, map]) => {
+          tasks.push(syncDoc('teacherAttendanceNotes', date, map));
         });
         await Promise.all(tasks);
         showToast('현재 데이터를 Firebase에 업로드했습니다.');
@@ -809,7 +847,7 @@
           return `
             <button type="button" data-nav="${item.id}" class="tap-btn flex flex-col items-center justify-center gap-1 ${active ? 'text-emerald-600' : 'text-slate-400'}">
               <i data-lucide="${item.icon}" class="w-5 h-5"></i>
-              <span class="text-[11px] font-semibold">${item.label}</span>
+              <span class="text-[10px] font-semibold whitespace-nowrap">${item.mobileLabel || item.label}</span>
             </button>
           `;
         }).join('');
@@ -840,6 +878,8 @@
         const list = isChild ? state.data.children : state.data.teachers;
         const dateStr = isChild ? state.childDate : state.teacherDate;
         const attMap = (isChild ? state.data.childAttendance : state.data.teacherAttendance)[dateStr] || {};
+        const noteRoot = isChild ? (state.data.childAttendanceNotes || {}) : (state.data.teacherAttendanceNotes || {});
+        const noteMap = noteRoot[dateStr] || {};
         const filterVal = isChild ? state.childFilterMokjang : state.teacherFilterRole;
         const searchVal = (isChild ? state.childSearch : state.teacherSearch).trim().toLowerCase();
 
@@ -951,12 +991,16 @@
                       <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${isChild ? 'bg-amber-50 text-amber-700 border border-amber-200/70' : 'bg-sky-50 text-sky-700 border border-sky-200/70'}">${escapeHtml(badgeText)}</span>
                     </div>
                     <p class="text-xs text-slate-500 truncate mt-0.5">${subInfo || (filterLabel + ' 미입력')}</p>
+                    ${noteMap[person.id] ? `<div class="mt-1 inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200/80 text-[11px] font-medium text-amber-800 truncate"><i data-lucide="sticky-note" class="w-3 h-3 shrink-0"></i><span class="truncate">${escapeHtml(noteMap[person.id])}</span></div>` : ''}
                   </div>
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    <button type="button" data-att-type="${type}" data-att-id="${person.id}" data-att-val="present" class="tap-btn px-3 py-2 rounded-xl text-xs font-bold border ${status === 'present' ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50'}">
+                  <div class="flex items-center gap-1 shrink-0">
+                    <button type="button" data-att-note-type="${type}" data-att-note-id="${person.id}" title="당일 특이사항 메모" aria-label="당일 특이사항 메모" class="tap-btn p-2 rounded-xl border ${noteMap[person.id] ? 'bg-amber-50 text-amber-700 border-amber-300' : 'bg-white text-slate-400 border-slate-200 hover:text-slate-600 hover:bg-slate-50'}">
+                      <i data-lucide="${noteMap[person.id] ? 'message-square-text' : 'message-square-plus'}" class="w-4 h-4"></i>
+                    </button>
+                    <button type="button" data-att-type="${type}" data-att-id="${person.id}" data-att-val="present" class="tap-btn px-2.5 py-2 rounded-xl text-xs font-bold border ${status === 'present' ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50'}">
                       출석
                     </button>
-                    <button type="button" data-att-type="${type}" data-att-id="${person.id}" data-att-val="absent" class="tap-btn px-3 py-2 rounded-xl text-xs font-bold border ${status === 'absent' ? 'bg-rose-500 text-white border-rose-500 shadow-sm' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-rose-50'}">
+                    <button type="button" data-att-type="${type}" data-att-id="${person.id}" data-att-val="absent" class="tap-btn px-2.5 py-2 rounded-xl text-xs font-bold border ${status === 'absent' ? 'bg-rose-500 text-white border-rose-500 shadow-sm' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-rose-50'}">
                       결석
                     </button>
                   </div>
@@ -1020,6 +1064,12 @@
             else state.teacherFilterRole = btn.getAttribute(`data-${type}-filter`);
             renderAttendanceSection(type);
             if (window.lucide) window.lucide.createIcons();
+          });
+        });
+
+        container.querySelectorAll('[data-att-note-id]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            openAttendanceNoteModal(btn.dataset.attNoteType, btn.dataset.attNoteId, dateStr);
           });
         });
 
@@ -1452,6 +1502,56 @@
         });
       }
 
+      // 출석 체크 당일 특이사항 메모 모달
+      function openAttendanceNoteModal(type, memberId, dateStr) {
+        const isChild = type === 'child';
+        const list = isChild ? state.data.children : state.data.teachers;
+        const person = list.find(p => p.id === memberId);
+        if (!person) return;
+
+        const key = isChild ? 'childAttendanceNotes' : 'teacherAttendanceNotes';
+        if (!state.data[key]) state.data[key] = {};
+        const currentNote = (state.data[key][dateStr] && state.data[key][dateStr][memberId]) || '';
+
+        const html = `
+          <form id="attNoteForm" class="space-y-3">
+            <div class="text-xs text-slate-500">
+              <strong class="text-slate-800">${escapeHtml(person.name)}</strong> · ${formatDateKo(dateStr)} 특이사항
+            </div>
+            <textarea id="attNoteInput" name="note" rows="3" placeholder="예: 감기 기운으로 결석, 지각, 조퇴, 약 복용 필요 등" class="w-full p-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">${escapeHtml(currentNote)}</textarea>
+            <div class="flex items-center justify-between pt-1">
+              ${currentNote ? `<button type="button" id="btnClearAttNote" class="tap-btn px-3 py-2 rounded-xl bg-rose-50 text-rose-600 text-xs font-bold border border-rose-200">메모 삭제</button>` : `<div></div>`}
+              <div class="flex gap-2">
+                <button type="button" id="btnCancelAttNote" class="tap-btn px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">취소</button>
+                <button type="submit" class="tap-btn px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">저장</button>
+              </div>
+            </div>
+          </form>
+        `;
+        openModal('당일 특이사항 메모', html);
+
+        const saveNote = async (text) => {
+          if (!state.data[key][dateStr]) state.data[key][dateStr] = {};
+          const trimmed = String(text || '').trim();
+          if (trimmed) state.data[key][dateStr][memberId] = trimmed;
+          else delete state.data[key][dateStr][memberId];
+          saveLocalData();
+          await syncDoc(key, dateStr, state.data[key][dateStr]);
+          closeModal();
+          renderAttendanceSection(type);
+          if (window.lucide) window.lucide.createIcons();
+          showToast(trimmed ? '특이사항이 저장되었습니다.' : '메모가 삭제되었습니다.');
+        };
+
+        document.getElementById('btnCancelAttNote').addEventListener('click', closeModal);
+        const clearBtn = document.getElementById('btnClearAttNote');
+        if (clearBtn) clearBtn.addEventListener('click', () => saveNote(''));
+        document.getElementById('attNoteForm').addEventListener('submit', (e) => {
+          e.preventDefault();
+          saveNote(document.getElementById('attNoteInput').value);
+        });
+      }
+
       // 아이별 연도별 출석 현황 모달
       function openChildYearlyStatsModal(childId, targetYear) {
         const child = state.data.children.find(c => c.id === childId);
@@ -1490,7 +1590,8 @@
               totalAbsent++;
             }
           }
-          records.push({ date: dateStr, status: st });
+          const dayNote = (state.data.childAttendanceNotes && state.data.childAttendanceNotes[dateStr] && state.data.childAttendanceNotes[dateStr][childId]) || '';
+          records.push({ date: dateStr, status: st, note: dayNote });
         });
 
         records.sort((a, b) => b.date.localeCompare(a.date));
@@ -1585,11 +1686,14 @@
               ` : `
                 <div class="max-h-48 overflow-y-auto border border-slate-200/80 rounded-xl divide-y divide-slate-100 bg-white">
                   ${records.map(r => `
-                    <div class="flex items-center justify-between px-3.5 py-2 text-xs">
-                      <span class="font-medium text-slate-700">${formatDateKo(r.date)}</span>
-                      <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${r.status === 'present' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-600'}">
-                        ${r.status === 'present' ? '출석' : '결석'}
-                      </span>
+                    <div class="px-3.5 py-2 text-xs">
+                      <div class="flex items-center justify-between">
+                        <span class="font-medium text-slate-700">${formatDateKo(r.date)}</span>
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${r.status === 'present' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-600'}">
+                          ${r.status === 'present' ? '출석' : '결석'}
+                        </span>
+                      </div>
+                      ${r.note ? `<div class="text-[11px] text-amber-800 bg-amber-50 rounded-md px-2 py-1 mt-1">메모: ${escapeHtml(r.note)}</div>` : ''}
                     </div>
                   `).join('')}
                 </div>
@@ -2123,6 +2227,297 @@
         });
       }
 
+      // 기도제목 탭 렌더링
+      function renderPrayers() {
+        const container = document.getElementById('view-prayers');
+        if (!container) return;
+        const list = state.data.prayers || [];
+
+        const filtered = list.filter(p => {
+          const matchType = state.prayerFilterType === 'all' || p.targetType === state.prayerFilterType;
+          const matchStatus = state.prayerFilterStatus === 'all' || (p.status || 'praying') === state.prayerFilterStatus;
+          return matchType && matchStatus;
+        }).sort((a, b) => {
+          const sa = (a.status || 'praying') === 'praying' ? 0 : 1;
+          const sb = (b.status || 'praying') === 'praying' ? 0 : 1;
+          if (sa !== sb) return sa - sb;
+          return (b.date || '').localeCompare(a.date || '');
+        });
+
+        const prayingCount = list.filter(p => (p.status || 'praying') === 'praying').length;
+        const answeredCount = list.filter(p => p.status === 'answered').length;
+
+        const typeBadge = (t) => {
+          if (t === 'child') return '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200/70">아이</span>';
+          if (t === 'teacher') return '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200/70">선생님</span>';
+          return '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-700 border border-violet-200/70">공통</span>';
+        };
+
+        container.innerHTML = `
+          <div class="flex items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 class="text-base font-bold text-slate-900">기도제목 나눔</h2>
+              <p class="text-[11px] text-slate-500 mt-0.5">기도 중 ${prayingCount}건 · 응답됨 ${answeredCount}건</p>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="btnCopyPrayers" class="tap-btn inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-sm">
+                <i data-lucide="copy" class="w-3.5 h-3.5 text-emerald-600"></i>
+                <span class="hidden sm:inline">카톡 복사</span>
+                <span class="sm:hidden">복사</span>
+              </button>
+              <button type="button" id="btnAddPrayer" class="tap-btn inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm">
+                <i data-lucide="plus" class="w-4 h-4"></i>
+                <span>기도 추가</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div class="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-sm">
+              ${[
+                ['all', '전체'],
+                ['child', '아이들'],
+                ['teacher', '선생님'],
+                ['general', '공통']
+              ].map(([val, lbl]) => `
+                <button type="button" data-prayer-type="${val}" class="tap-btn px-2.5 py-1 rounded-lg text-[11px] font-bold ${state.prayerFilterType === val ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'}">${lbl}</button>
+              `).join('')}
+            </div>
+            <div class="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-sm">
+              ${[
+                ['all', '전체'],
+                ['praying', '기도 중'],
+                ['answered', '응답됨']
+              ].map(([val, lbl]) => `
+                <button type="button" data-prayer-status="${val}" class="tap-btn px-2.5 py-1 rounded-lg text-[11px] font-bold ${state.prayerFilterStatus === val ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'}">${lbl}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="space-y-2.5">
+            ${filtered.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-dashed border-slate-300 py-10 text-center text-sm text-slate-500">
+                등록된 기도제목이 없습니다.<br/>
+                <span class="text-xs text-slate-400">상단 ‘기도 추가’ 버튼으로 함께 나눌 기도제목을 등록해 주세요.</span>
+              </div>
+            ` : filtered.map(p => {
+              const isAnswered = p.status === 'answered';
+              const canEdit = isAdmin() || (state.currentUser && p.authorId === state.currentUser.id);
+              return `
+                <div class="bg-white rounded-2xl border ${isAnswered ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200/80'} p-4 shadow-sm">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      ${typeBadge(p.targetType)}
+                      <span class="text-sm font-bold text-slate-900">${escapeHtml(p.targetName || '유치부 공통')}</span>
+                      <span class="text-[11px] text-slate-400">${escapeHtml(p.date || '')}</span>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <button type="button" data-toggle-prayer="${p.id}" class="tap-btn px-2.5 py-1 rounded-full text-[11px] font-bold border ${isAnswered ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'}">
+                        ${isAnswered ? '응답됨' : '기도 중'}
+                      </button>
+                      ${canEdit ? `
+                        <button type="button" data-edit-prayer="${p.id}" class="tap-btn p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100" aria-label="수정">
+                          <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+                        </button>
+                      ` : ''}
+                    </div>
+                  </div>
+                  <p class="text-[13px] leading-relaxed text-slate-700 mt-2.5 whitespace-pre-wrap">${escapeHtml(p.content)}</p>
+                  ${p.authorName ? `<div class="text-[11px] text-slate-400 mt-2">작성: ${escapeHtml(p.authorName)}</div>` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+
+        container.querySelectorAll('[data-prayer-type]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.prayerFilterType = btn.dataset.prayerType;
+            renderPrayers();
+            if (window.lucide) window.lucide.createIcons();
+          });
+        });
+
+        container.querySelectorAll('[data-prayer-status]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.prayerFilterStatus = btn.dataset.prayerStatus;
+            renderPrayers();
+            if (window.lucide) window.lucide.createIcons();
+          });
+        });
+
+        container.querySelector('#btnAddPrayer').addEventListener('click', () => openPrayerModal(null));
+
+        container.querySelector('#btnCopyPrayers').addEventListener('click', () => {
+          const target = filtered.length > 0 ? filtered : list;
+          if (target.length === 0) {
+            showToast('복사할 기도제목이 없습니다.');
+            return;
+          }
+          const lines = [`🙏 유치부 기도제목 나눔 (${getTodayStr()})`, ''];
+          target.forEach((p, idx) => {
+            const tag = p.targetType === 'child' ? '아이' : p.targetType === 'teacher' ? '선생님' : '공통';
+            const st = p.status === 'answered' ? '[응답됨] ' : '';
+            lines.push(`${idx + 1}. ${st}[${tag}] ${p.targetName || '유치부'}`);
+            lines.push(`   ${p.content}`);
+          });
+          const text = lines.join('\n');
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(() => showToast('카톡 공유용 기도제목이 복사되었습니다!')).catch(() => fallbackCopy(text));
+          } else {
+            fallbackCopy(text);
+          }
+        });
+
+        container.querySelectorAll('[data-toggle-prayer]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const target = (state.data.prayers || []).find(x => x.id === btn.dataset.togglePrayer);
+            if (!target) return;
+            target.status = target.status === 'answered' ? 'praying' : 'answered';
+            saveLocalData();
+            await syncDoc('prayers', target.id, target);
+            renderPrayers();
+            if (window.lucide) window.lucide.createIcons();
+            showToast(target.status === 'answered' ? '응답됨으로 표시되었습니다.' : '기도 중으로 변경되었습니다.');
+          });
+        });
+
+        container.querySelectorAll('[data-edit-prayer]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const target = (state.data.prayers || []).find(x => x.id === btn.dataset.editPrayer);
+            if (target) openPrayerModal(target);
+          });
+        });
+      }
+
+      function fallbackCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          showToast('카톡 공유용 기도제목이 복사되었습니다!');
+        } catch (_) {
+          showToast('복사에 실패했습니다. 직접 선택해 복사해 주세요.');
+        }
+        ta.remove();
+      }
+
+      function openPrayerModal(existing) {
+        const curType = existing?.targetType || 'child';
+        const childNames = (state.data.children || []).map(c => c.name).sort((a, b) => a.localeCompare(b, 'ko'));
+        const teacherNames = (state.data.teachers || []).map(t => t.name).sort((a, b) => a.localeCompare(b, 'ko'));
+
+        const html = `
+          <form id="prayerForm" class="space-y-3">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">구분</label>
+                <select name="targetType" id="prayerTargetType" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">
+                  <option value="child" ${curType === 'child' ? 'selected' : ''}>아이들</option>
+                  <option value="teacher" ${curType === 'teacher' ? 'selected' : ''}>선생님</option>
+                  <option value="general" ${curType === 'general' ? 'selected' : ''}>유치부 공통</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">날짜</label>
+                <input type="text" name="date" inputmode="numeric" maxlength="10" value="${escapeHtml(existing?.date || getTodayStr())}" placeholder="YYYY-MM-DD" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">대상 이름</label>
+              <input type="text" name="targetName" id="prayerTargetName" list="prayerTargetOptions" value="${escapeHtml(existing?.targetName || '')}" placeholder="선택하거나 직접 입력" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+              <datalist id="prayerTargetOptions"></datalist>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">기도제목 *</label>
+              <textarea name="content" required rows="3" placeholder="함께 기도할 내용을 적어 주세요." class="w-full p-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">${escapeHtml(existing?.content || '')}</textarea>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">상태</label>
+              <select name="status" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">
+                <option value="praying" ${(existing?.status || 'praying') === 'praying' ? 'selected' : ''}>기도 중</option>
+                <option value="answered" ${existing?.status === 'answered' ? 'selected' : ''}>응답됨</option>
+              </select>
+            </div>
+
+            <div class="flex items-center justify-between pt-2">
+              ${existing ? `<button type="button" id="btnDelPrayer" class="tap-btn px-3.5 py-2.5 rounded-xl bg-rose-50 text-rose-600 text-xs font-bold border border-rose-200">삭제</button>` : `<div></div>`}
+              <div class="flex gap-2">
+                <button type="button" id="btnCancelPrayer" class="tap-btn px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 text-xs font-bold">취소</button>
+                <button type="submit" class="tap-btn px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">저장</button>
+              </div>
+            </div>
+          </form>
+        `;
+        openModal(existing ? '기도제목 수정' : '기도제목 추가', html);
+
+        const updateDatalist = (t) => {
+          const dl = document.getElementById('prayerTargetOptions');
+          const inp = document.getElementById('prayerTargetName');
+          const opts = t === 'child' ? childNames : t === 'teacher' ? teacherNames : ['유치부 전체', '예배 및 교사 모임'];
+          dl.innerHTML = opts.map(n => `<option value="${escapeHtml(n)}"></option>`).join('');
+          if (t === 'general' && !inp.value) inp.value = '유치부 전체';
+        };
+        updateDatalist(curType);
+        document.getElementById('prayerTargetType').addEventListener('change', (e) => updateDatalist(e.target.value));
+        document.getElementById('btnCancelPrayer').addEventListener('click', closeModal);
+
+        const delBtn = document.getElementById('btnDelPrayer');
+        if (delBtn && existing) {
+          delBtn.addEventListener('click', () => {
+            openConfirmModal('기도제목을 삭제할까요?', existing.targetName || '유치부 공통', () => {
+              state.data.prayers = (state.data.prayers || []).filter(x => x.id !== existing.id);
+              deleteRemoteDoc('prayers', existing.id);
+              saveLocalData();
+              closeModal();
+              renderPrayers();
+              if (window.lucide) window.lucide.createIcons();
+              showToast('삭제되었습니다.');
+            });
+          });
+        }
+
+        document.getElementById('prayerForm').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const content = String(fd.get('content') || '').trim();
+          if (!content) {
+            showToast('기도제목 내용을 입력해 주세요.');
+            return;
+          }
+          const rec = {
+            id: existing ? existing.id : uid('p'),
+            targetType: String(fd.get('targetType') || 'child'),
+            targetName: String(fd.get('targetName') || '').trim() || '유치부 공통',
+            date: normalizeDateStr(fd.get('date') || '') || getTodayStr(),
+            content,
+            status: String(fd.get('status') || 'praying'),
+            authorName: existing?.authorName || (state.currentUser ? state.currentUser.name : '교사'),
+            authorId: existing?.authorId || (state.currentUser ? state.currentUser.id : '')
+          };
+          if (!Array.isArray(state.data.prayers)) state.data.prayers = [];
+          if (existing) {
+            const idx = state.data.prayers.findIndex(x => x.id === existing.id);
+            if (idx >= 0) state.data.prayers[idx] = rec;
+          } else {
+            state.data.prayers.push(rec);
+          }
+          syncDoc('prayers', rec.id, rec);
+          saveLocalData();
+          closeModal();
+          renderPrayers();
+          if (window.lucide) window.lucide.createIcons();
+          showToast(existing ? '수정되었습니다.' : '기도제목이 등록되었습니다.');
+        });
+      }
+
       function openConfirmModal(title, desc, onConfirm) {
         const html = `
           <div class="space-y-4">
@@ -2386,7 +2781,7 @@
 
       function renderAll() {
         renderNav();
-        ['child-attendance', 'teacher-attendance', 'roster', 'plans'].forEach(id => {
+        ['child-attendance', 'teacher-attendance', 'roster', 'plans', 'prayers'].forEach(id => {
           const el = document.getElementById(`view-${id}`);
           if (el) el.classList.toggle('hidden', state.activeTab !== id);
         });
@@ -2394,6 +2789,7 @@
         renderAttendanceSection('teacher');
         renderRoster();
         renderPlans();
+        renderPrayers();
         if (window.lucide) window.lucide.createIcons();
       }
 
@@ -2422,6 +2818,52 @@
 
       authTabLogin.addEventListener('click', () => setAuthTab('login'));
       authTabSignup.addEventListener('click', () => setAuthTab('signup'));
+
+      document.getElementById('btnForgotPassword').addEventListener('click', () => {
+        const currentEmail = (loginForm.querySelector('input[name="email"]')?.value || '').trim();
+        const html = `
+          <form id="resetPwForm" class="space-y-3">
+            <p class="text-xs text-slate-600 leading-relaxed">
+              가입하신 이메일 주소를 입력하시면 <strong>비밀번호 재설정 링크</strong>가 발송됩니다. 메일이 안 보이면 스팸함을 확인해 주세요.
+            </p>
+            <input type="email" name="resetEmail" required value="${escapeHtml(currentEmail)}" placeholder="example@church.com" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+            <p id="resetPwMsg" class="hidden text-xs font-medium leading-relaxed"></p>
+            <div class="flex justify-end gap-2 pt-1">
+              <button type="button" id="btnCancelReset" class="tap-btn px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">닫기</button>
+              <button type="submit" id="btnSendReset" class="tap-btn px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">재설정 메일 보내기</button>
+            </div>
+          </form>
+        `;
+        openModal('비밀번호 재설정', html);
+        document.getElementById('btnCancelReset').addEventListener('click', closeModal);
+        document.getElementById('resetPwForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const email = String(new FormData(e.target).get('resetEmail') || '').trim();
+          const msgEl = document.getElementById('resetPwMsg');
+          const sendBtn = document.getElementById('btnSendReset');
+          if (!state.firebase.auth) {
+            msgEl.textContent = 'Firebase 연결 후 사용하실 수 있습니다.';
+            msgEl.className = 'text-xs font-medium text-rose-600 leading-relaxed';
+            msgEl.classList.remove('hidden');
+            return;
+          }
+          sendBtn.disabled = true;
+          sendBtn.textContent = '발송 중...';
+          try {
+            await state.firebase.auth.sendPasswordResetEmail(email);
+            msgEl.textContent = `${email}로 재설정 메일을 보냈습니다. 메일함(또는 스팸함)의 링크를 눌러 새 비밀번호를 설정해 주세요.`;
+            msgEl.className = 'text-xs font-medium text-emerald-700 leading-relaxed';
+            msgEl.classList.remove('hidden');
+            sendBtn.textContent = '발송 완료';
+          } catch (err) {
+            msgEl.textContent = authErrorKo(err);
+            msgEl.className = 'text-xs font-medium text-rose-600 leading-relaxed';
+            msgEl.classList.remove('hidden');
+            sendBtn.disabled = false;
+            sendBtn.textContent = '재설정 메일 보내기';
+          }
+        });
+      });
 
       function authErrorKo(err) {
         const code = err && err.code ? err.code : '';
