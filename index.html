@@ -258,6 +258,19 @@
         return `${parts[0]}.${parts[1]}.${parts[2]} (${days[d.getDay()]})`;
       }
 
+      function calcAgeLabel(birthDateStr) {
+        if (!birthDateStr) return '';
+        const parts = String(birthDateStr).split('-').map(Number);
+        if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return '';
+        const [by, bm, bd] = parts;
+        const today = new Date();
+        let age = today.getFullYear() - by;
+        const hasPassed = (today.getMonth() + 1 > bm) || (today.getMonth() + 1 === bm && today.getDate() >= bd);
+        if (!hasPassed) age -= 1;
+        if (age < 0 || age > 120) return '';
+        return `만 ${age}세`;
+      }
+
       function shiftDate(dateStr, diffDays) {
         const [y, m, d] = dateStr.split('-').map(Number);
         const dt = new Date(y, m - 1, d + diffDays);
@@ -866,8 +879,9 @@
             ` : filtered.map(person => {
               const status = attMap[person.id] || '';
               const badgeText = isChild ? (person.mokjang || '미지정') : (person.role || '미지정');
+              const childAge = isChild ? calcAgeLabel(person.birthDate) : '';
               const subInfo = isChild
-                ? `${escapeHtml(person.baptized || '미세례')}${person.notes ? ' · ' + escapeHtml(person.notes) : ''}`
+                ? `${childAge ? childAge + ' · ' : ''}${escapeHtml(person.baptized || '미세례')}${person.notes ? ' · ' + escapeHtml(person.notes) : ''}`
                 : `${escapeHtml(person.phone || '')}${person.notes ? ' · ' + escapeHtml(person.notes) : ''}`;
               return `
                 <div class="bg-white rounded-2xl border ${status === 'present' ? 'border-emerald-300 bg-emerald-50/20' : status === 'absent' ? 'border-rose-200 bg-rose-50/15' : 'border-slate-200/80'} p-3.5 shadow-sm flex items-center gap-3">
@@ -984,10 +998,17 @@
                 선생님 (${state.data.teachers.length})
               </button>
             </div>
-            <button type="button" id="btnAddMember" class="tap-btn flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm">
-              <i data-lucide="plus" class="w-4 h-4"></i>
-              <span>${isChild ? '아이 등록' : '선생님 등록'}</span>
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="btnBulkImport" class="tap-btn flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-sm">
+                <i data-lucide="file-spreadsheet" class="w-4 h-4 text-emerald-600"></i>
+                <span class="hidden sm:inline">엑셀 일괄등록</span>
+                <span class="sm:hidden">일괄</span>
+              </button>
+              <button type="button" id="btnAddMember" class="tap-btn flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm">
+                <i data-lucide="plus" class="w-4 h-4"></i>
+                <span>${isChild ? '아이 등록' : '선생님 등록'}</span>
+              </button>
+            </div>
           </div>
 
           <div class="relative mb-3">
@@ -1012,7 +1033,7 @@
                         <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/70">${escapeHtml(p.baptized || '미세례')}</span>
                       </div>
                       <div class="text-xs text-slate-600 mt-1.5 space-y-0.5">
-                        <div>부모님: ${escapeHtml(p.parentPhone || '미입력')} · 생일: ${escapeHtml(p.birthDate || '미입력')}</div>
+                        <div>부모님: ${escapeHtml(p.parentPhone || '미입력')} · 생일: ${escapeHtml(p.birthDate || '미입력')}${calcAgeLabel(p.birthDate) ? ` <span class="font-semibold text-emerald-700">(${calcAgeLabel(p.birthDate)})</span>` : ''}</div>
                         ${p.notes ? `<div class="text-slate-500">특이사항: ${escapeHtml(p.notes)}</div>` : ''}
                       </div>
                     </div>
@@ -1065,6 +1086,11 @@
           }
         });
 
+        container.querySelector('#btnBulkImport').addEventListener('click', () => {
+          if (!requireAdmin()) return;
+          openBulkImportModal(isChild ? 'child' : 'teacher');
+        });
+
         container.querySelector('#btnAddMember').addEventListener('click', () => {
           if (!requireAdmin()) return;
           openMemberModal(isChild ? 'child' : 'teacher', null);
@@ -1077,6 +1103,256 @@
             const target = list.find(x => x.id === id);
             if (target) openMemberModal(isChild ? 'child' : 'teacher', target);
           });
+        });
+      }
+
+      // CSV / TSV(엑셀·구글시트 복사) 파서
+      function parseDelimitedText(raw) {
+        const text = String(raw || '').replace(/^\uFEFF/, '').trim();
+        if (!text) return [];
+        const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
+        if (lines.length === 0) return [];
+        const delim = lines[0].includes('\t') ? '\t' : ',';
+        return lines.map(line => {
+          if (delim === '\t') return line.split('\t').map(c => c.trim());
+          const cells = [];
+          let cur = '';
+          let inQ = false;
+          for (let i = 0; i < line.length; i++) {
+            const ch = line[i];
+            if (ch === '"') {
+              if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+              else inQ = !inQ;
+            } else if (ch === ',' && !inQ) {
+              cells.push(cur.trim());
+              cur = '';
+            } else {
+              cur += ch;
+            }
+          }
+          cells.push(cur.trim());
+          return cells;
+        });
+      }
+
+      function normalizeDateStr(val) {
+        const s = String(val ?? '').trim();
+        if (!s) return '';
+        if (/^\d{5}$/.test(s)) {
+          const serial = Number(s);
+          const utc = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+          return `${utc.getUTCFullYear()}-${String(utc.getUTCMonth() + 1).padStart(2, '0')}-${String(utc.getUTCDate()).padStart(2, '0')}`;
+        }
+        const m = s.match(/^(\d{4})[.\-/년\s]+(\d{1,2})[.\-/월\s]+(\d{1,2})/);
+        if (m) {
+          return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+        }
+        return s;
+      }
+
+      function rowsToMembers(rows, type) {
+        const isChild = type === 'child';
+        if (!rows || rows.length === 0) return [];
+        const firstJoined = rows[0].join(' ');
+        const isHeader = firstJoined.includes('이름') || firstJoined.toLowerCase().includes('name');
+        const dataRows = isHeader ? rows.slice(1) : rows;
+        const result = [];
+        dataRows.forEach(cols => {
+          const name = String(cols[0] ?? '').trim();
+          if (!name) return;
+          if (isChild) {
+            result.push({
+              name,
+              parentPhone: String(cols[1] ?? '').trim(),
+              baptized: String(cols[2] ?? '').trim() || '미세례',
+              birthDate: normalizeDateStr(cols[3]),
+              mokjang: String(cols[4] ?? '').trim(),
+              notes: String(cols[5] ?? '').trim()
+            });
+          } else {
+            result.push({
+              name,
+              phone: String(cols[1] ?? '').trim(),
+              birthDate: normalizeDateStr(cols[2]),
+              role: String(cols[3] ?? '').trim(),
+              notes: String(cols[4] ?? '').trim()
+            });
+          }
+        });
+        return result;
+      }
+
+      function openBulkImportModal(type) {
+        const isChild = type === 'child';
+        const headerCols = isChild
+          ? '이름,부모님연락처,세례여부,생년월일,소속목장,특이사항'
+          : '이름,연락처,생년월일,역할,특이사항';
+        const sampleRows = isChild
+          ? '김하늘,010-1111-2222,유아세례,2021-04-12,사랑목장,견과류 알레르기\n박도윤,010-3333-4444,미세례,2022-01-25,기쁨목장,'
+          : '이서연,010-5555-6666,1993-07-08,담임교사,사랑목장 담당\n최준호,010-7777-8888,1991-11-30,찬양팀,기타 반주';
+        let parsedMembers = [];
+
+        const html = `
+          <div class="space-y-4">
+            <div class="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70 text-xs text-emerald-900 leading-relaxed">
+              <strong>${isChild ? '아이들' : '선생님'} 명단을 한 번에 여러 명 등록</strong>할 수 있습니다.<br/>
+              엑셀(<code>.xlsx</code>, <code>.xls</code>) / CSV 파일을 올리거나, 스프레드시트 셀을 <strong>복사해서 아래에 붙여넣으세요.</strong>
+            </div>
+
+            <div class="flex flex-wrap gap-2">
+              <button type="button" id="btnDownloadTemplate" class="tap-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700">
+                <i data-lucide="download" class="w-3.5 h-3.5 text-emerald-600"></i> 양식 다운로드 (CSV)
+              </button>
+              <label class="tap-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer">
+                <i data-lucide="upload" class="w-3.5 h-3.5"></i> 엑셀 / CSV 파일 선택
+                <input type="file" id="bulkFileInput" accept=".xlsx,.xls,.csv,.txt" class="hidden" />
+              </label>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">또는 엑셀 / 구글 시트에서 복사해 붙여넣기</label>
+              <textarea id="bulkTextInput" rows="4" placeholder="${headerCols.replace(/,/g, '\t')}&#10;${isChild ? '김하늘\t010-1111-2222\t유아세례\t2021-04-12\t사랑목장\t특이사항' : '이서연\t010-5555-6666\t1993-07-08\t담임교사\t특이사항'}" class="w-full p-2.5 rounded-xl border border-slate-200 text-xs font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"></textarea>
+              <p class="text-[11px] text-slate-400 mt-1">열 순서: ${headerCols.replace(/,/g, ' · ')} (첫 줄 제목은 있어도 되고 없어도 됩니다)</p>
+            </div>
+
+            <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input type="checkbox" id="bulkOverwriteDup" checked class="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+              <span>이름과 생년월일이 모두 같으면 덮어쓰기 (동명이인 보호 · 사진 유지)</span>
+            </label>
+
+            <div id="bulkPreviewArea" class="hidden">
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="text-xs font-bold text-slate-800" id="bulkPreviewCount">미리보기</span>
+              </div>
+              <div class="max-h-40 overflow-y-auto border border-slate-200 rounded-xl bg-slate-50">
+                <table class="w-full text-[11px] text-left">
+                  <thead class="bg-slate-100 text-slate-600 sticky top-0">
+                    <tr>
+                      <th class="px-2.5 py-1.5">이름</th>
+                      <th class="px-2.5 py-1.5">${isChild ? '부모님' : '연락처'}</th>
+                      <th class="px-2.5 py-1.5">${isChild ? '소속목장' : '역할'}</th>
+                      <th class="px-2.5 py-1.5">${isChild ? '세례' : '생일'}</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bulkPreviewBody" class="divide-y divide-slate-200/70 bg-white"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="flex justify-end gap-2 pt-1">
+              <button type="button" id="btnCancelBulk" class="tap-btn px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">취소</button>
+              <button type="button" id="btnConfirmBulk" disabled class="tap-btn px-5 py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 hover:bg-emerald-700 text-white text-xs font-bold">일괄 등록하기</button>
+            </div>
+          </div>
+        `;
+
+        openModal(isChild ? '아이들 엑셀/시트 일괄 등록' : '선생님 엑셀/시트 일괄 등록', html);
+
+        const updatePreview = (members) => {
+          parsedMembers = members;
+          const area = document.getElementById('bulkPreviewArea');
+          const countEl = document.getElementById('bulkPreviewCount');
+          const bodyEl = document.getElementById('bulkPreviewBody');
+          const confirmBtn = document.getElementById('btnConfirmBulk');
+          if (members.length === 0) {
+            area.classList.add('hidden');
+            confirmBtn.disabled = true;
+            confirmBtn.textContent = '일괄 등록하기';
+            return;
+          }
+          area.classList.remove('hidden');
+          countEl.textContent = `총 ${members.length}명 인식됨 (미리보기)`;
+          bodyEl.innerHTML = members.slice(0, 50).map(m => `
+            <tr>
+              <td class="px-2.5 py-1.5 font-semibold text-slate-800">${escapeHtml(m.name)}</td>
+              <td class="px-2.5 py-1.5 text-slate-600">${escapeHtml(isChild ? m.parentPhone : m.phone)}</td>
+              <td class="px-2.5 py-1.5 text-slate-600">${escapeHtml(isChild ? m.mokjang : m.role)}</td>
+              <td class="px-2.5 py-1.5 text-slate-500">${escapeHtml(isChild ? m.baptized : m.birthDate)}</td>
+            </tr>
+          `).join('') + (members.length > 50 ? `<tr><td colspan="4" class="px-2.5 py-1.5 text-center text-slate-400">...외 ${members.length - 50}명</td></tr>` : '');
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = `${members.length}명 일괄 등록`;
+        };
+
+        document.getElementById('btnDownloadTemplate').addEventListener('click', () => {
+          const csv = '\uFEFF' + headerCols + '\n' + sampleRows + '\n';
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = isChild ? '유치부_아이들_일괄등록_양식.csv' : '유치부_선생님_일괄등록_양식.csv';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          showToast('양식 CSV 파일이 저장되었습니다.');
+        });
+
+        document.getElementById('bulkTextInput').addEventListener('input', (e) => {
+          const rows = parseDelimitedText(e.target.value);
+          updatePreview(rowsToMembers(rows, type));
+        });
+
+        document.getElementById('bulkFileInput').addEventListener('change', async (e) => {
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          const lower = file.name.toLowerCase();
+          try {
+            if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+              showToast('엑셀 파일을 읽는 중...');
+              await loadScriptOnce('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+              const buf = await file.arrayBuffer();
+              const wb = window.XLSX.read(buf, { type: 'array' });
+              const firstSheet = wb.Sheets[wb.SheetNames[0]];
+              const rows = window.XLSX.utils.sheet_to_json(firstSheet, { header: 1, raw: false, defval: '' });
+              updatePreview(rowsToMembers(rows, type));
+            } else {
+              const text = await file.text();
+              document.getElementById('bulkTextInput').value = text.replace(/^\uFEFF/, '');
+              const rows = parseDelimitedText(text);
+              updatePreview(rowsToMembers(rows, type));
+            }
+          } catch (err) {
+            console.error(err);
+            showToast('파일을 읽지 못했습니다. CSV 형식으로 저장해 시도해 보세요.');
+          }
+        });
+
+        document.getElementById('btnCancelBulk').addEventListener('click', closeModal);
+
+        document.getElementById('btnConfirmBulk').addEventListener('click', async () => {
+          if (parsedMembers.length === 0) return;
+          const overwrite = document.getElementById('bulkOverwriteDup').checked;
+          const targetList = isChild ? state.data.children : state.data.teachers;
+          const collection = isChild ? 'children' : 'teachers';
+          let added = 0;
+          let updated = 0;
+          const syncTasks = [];
+
+          parsedMembers.forEach(m => {
+            const existingIdx = targetList.findIndex(x =>
+              (x.name || '').trim() === m.name &&
+              (x.birthDate || '').trim() === (m.birthDate || '').trim()
+            );
+            if (existingIdx >= 0 && overwrite) {
+              const prev = targetList[existingIdx];
+              const merged = Object.assign({}, prev, m, { id: prev.id, photo: prev.photo || '' });
+              targetList[existingIdx] = merged;
+              syncTasks.push(syncDoc(collection, merged.id, merged));
+              updated++;
+            } else {
+              const rec = Object.assign({ id: uid(isChild ? 'c' : 't'), photo: '' }, m);
+              targetList.push(rec);
+              syncTasks.push(syncDoc(collection, rec.id, rec));
+              added++;
+            }
+          });
+
+          saveLocalData();
+          await Promise.all(syncTasks);
+          closeModal();
+          renderAll();
+          showToast(`등록 완료! 신규 ${added}명${updated ? ` · 수정 ${updated}명` : ''}`);
         });
       }
 
