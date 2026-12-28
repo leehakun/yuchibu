@@ -206,7 +206,7 @@
     (function () {
       'use strict';
 
-      const APP_VERSION = 'v1.7';
+      const APP_VERSION = 'v1.8';
       const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
@@ -945,7 +945,7 @@
               return `
                 <div data-att-card-name="${escapeHtml(person.name)}" class="bg-white rounded-2xl border ${status === 'present' ? 'border-emerald-300 bg-emerald-50/20' : status === 'absent' ? 'border-rose-200 bg-rose-50/15' : 'border-slate-200/80'} p-3.5 shadow-sm flex items-center gap-3">
                   ${avatarHtml(person, 'w-12 h-12 text-base')}
-                  <div class="min-w-0 flex-1">
+                  <div class="min-w-0 flex-1 ${isChild ? 'cursor-pointer' : ''}" ${isChild ? `data-child-stats="${person.id}" title="연도별 출석 현황 보기"` : ''}>
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <span class="text-[15px] font-bold text-slate-900">${escapeHtml(person.name)}</span>
                       <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${isChild ? 'bg-amber-50 text-amber-700 border border-amber-200/70' : 'bg-sky-50 text-sky-700 border border-sky-200/70'}">${escapeHtml(badgeText)}</span>
@@ -1020,6 +1020,12 @@
             else state.teacherFilterRole = btn.getAttribute(`data-${type}-filter`);
             renderAttendanceSection(type);
             if (window.lucide) window.lucide.createIcons();
+          });
+        });
+
+        container.querySelectorAll('[data-child-stats]').forEach(el => {
+          el.addEventListener('click', () => {
+            openChildYearlyStatsModal(el.dataset.childStats);
           });
         });
 
@@ -1106,9 +1112,14 @@
                         ${p.notes ? `<div class="text-slate-500">특이사항: ${escapeHtml(p.notes)}</div>` : ''}
                       </div>
                     </div>
-                    <button type="button" data-edit-member="${p.id}" class="tap-btn p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0" aria-label="수정">
-                      <i data-lucide="pencil" class="w-4 h-4"></i>
-                    </button>
+                    <div class="flex flex-col sm:flex-row items-center gap-1 shrink-0">
+                      <button type="button" data-child-stats="${p.id}" class="tap-btn p-2 rounded-xl text-emerald-600 hover:bg-emerald-50 shrink-0" title="연도별 출석 현황" aria-label="연도별 출석 현황">
+                        <i data-lucide="bar-chart-3" class="w-4 h-4"></i>
+                      </button>
+                      <button type="button" data-edit-member="${p.id}" class="tap-btn p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0" aria-label="수정">
+                        <i data-lucide="pencil" class="w-4 h-4"></i>
+                      </button>
+                    </div>
                   </div>
                 `;
               } else {
@@ -1173,6 +1184,12 @@
         container.querySelector('#btnAddMember').addEventListener('click', () => {
           if (!requireAdmin()) return;
           openMemberModal(isChild ? 'child' : 'teacher', null);
+        });
+
+        container.querySelectorAll('[data-child-stats]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            openChildYearlyStatsModal(btn.dataset.childStats);
+          });
         });
 
         container.querySelectorAll('[data-edit-member]').forEach(btn => {
@@ -1432,6 +1449,161 @@
           closeModal();
           renderAll();
           showToast(`등록 완료! 신규 ${added}명${updated ? ` · 수정 ${updated}명` : ''}`);
+        });
+      }
+
+      // 아이별 연도별 출석 현황 모달
+      function openChildYearlyStatsModal(childId, targetYear) {
+        const child = state.data.children.find(c => c.id === childId);
+        if (!child) return;
+
+        const year = targetYear || new Date().getFullYear();
+        const attRoot = state.data.childAttendance || {};
+
+        // 기록이 존재하는 연도 목록 수집
+        const yearSet = new Set([new Date().getFullYear(), year]);
+        Object.keys(attRoot).forEach(dateStr => {
+          const y = Number(String(dateStr).slice(0, 4));
+          if (y >= 2000 && y <= 2100) yearSet.add(y);
+        });
+        const sortedYears = Array.from(yearSet).sort((a, b) => b - a);
+
+        // 해당 연도 월별 집계 및 상세 기록 추출
+        const monthly = Array.from({ length: 12 }, (_, i) => ({ month: i + 1, present: 0, absent: 0 }));
+        const records = [];
+        let totalPresent = 0;
+        let totalAbsent = 0;
+        let lastPresentDate = '';
+
+        Object.entries(attRoot).forEach(([dateStr, dayMap]) => {
+          if (!dayMap || !String(dateStr).startsWith(`${year}-`)) return;
+          const st = dayMap[childId];
+          if (st !== 'present' && st !== 'absent') return;
+          const mIdx = Number(String(dateStr).slice(5, 7)) - 1;
+          if (mIdx >= 0 && mIdx < 12) {
+            if (st === 'present') {
+              monthly[mIdx].present++;
+              totalPresent++;
+              if (!lastPresentDate || dateStr > lastPresentDate) lastPresentDate = dateStr;
+            } else {
+              monthly[mIdx].absent++;
+              totalAbsent++;
+            }
+          }
+          records.push({ date: dateStr, status: st });
+        });
+
+        records.sort((a, b) => b.date.localeCompare(a.date));
+        const totalChecked = totalPresent + totalAbsent;
+        const rate = totalChecked > 0 ? Math.round((totalPresent / totalChecked) * 100) : 0;
+        const maxMonthly = Math.max(1, ...monthly.map(x => x.present + x.absent));
+        const ageLabel = calcAgeLabel(child.birthDate);
+
+        const html = `
+          <div class="space-y-4">
+            <!-- 아이 요약 헤더 -->
+            <div class="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+              ${avatarHtml(child, 'w-12 h-12 text-base')}
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="text-[15px] font-bold text-slate-900">${escapeHtml(child.name)}</span>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200/70">${escapeHtml(child.mokjang || '목장 미지정')}</span>
+                  ${ageLabel ? `<span class="text-[11px] font-semibold text-emerald-700">${ageLabel}</span>` : ''}
+                </div>
+                <p class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(child.baptized || '미세례')}${child.parentPhone ? ' · ' + escapeHtml(child.parentPhone) : ''}</p>
+              </div>
+            </div>
+
+            <!-- 연도 선택 -->
+            <div class="flex items-center justify-between gap-2">
+              <button type="button" id="statsPrevYear" class="tap-btn w-9 h-9 rounded-xl border border-slate-200 bg-white flex items-center justify-center text-slate-600">
+                <i data-lucide="chevron-left" class="w-4 h-4"></i>
+              </button>
+              <select id="statsYearSelect" class="h-9 px-4 rounded-xl border border-slate-200 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30">
+                ${sortedYears.map(y => `<option value="${y}" ${y === year ? 'selected' : ''}>${y}년 출석 현황</option>`).join('')}
+              </select>
+              <button type="button" id="statsNextYear" class="tap-btn w-9 h-9 rounded-xl border border-slate-200 bg-white flex items-center justify-center text-slate-600">
+                <i data-lucide="chevron-right" class="w-4 h-4"></i>
+              </button>
+            </div>
+
+            <!-- 핵심 통계 4칸 -->
+            <div class="grid grid-cols-4 gap-2">
+              <div class="bg-emerald-50/80 border border-emerald-200/70 rounded-xl py-2.5 text-center">
+                <div class="text-[10px] font-semibold text-emerald-700">출석</div>
+                <div class="text-base font-extrabold text-emerald-700 mt-0.5">${totalPresent}회</div>
+              </div>
+              <div class="bg-rose-50/80 border border-rose-200/70 rounded-xl py-2.5 text-center">
+                <div class="text-[10px] font-semibold text-rose-700">결석</div>
+                <div class="text-base font-extrabold text-rose-700 mt-0.5">${totalAbsent}회</div>
+              </div>
+              <div class="bg-sky-50/80 border border-sky-200/70 rounded-xl py-2.5 text-center">
+                <div class="text-[10px] font-semibold text-sky-700">출석률</div>
+                <div class="text-base font-extrabold text-sky-700 mt-0.5">${totalChecked > 0 ? rate + '%' : '-'}</div>
+              </div>
+              <div class="bg-slate-50 border border-slate-200/80 rounded-xl py-2.5 text-center">
+                <div class="text-[10px] font-semibold text-slate-500">최근 출석</div>
+                <div class="text-[11px] font-bold text-slate-700 mt-1.5">${lastPresentDate ? lastPresentDate.slice(5).replace('-', '/') : '-'}</div>
+              </div>
+            </div>
+
+            <!-- 월별 출석 그래프 (1월~12월) -->
+            <div class="bg-white border border-slate-200/80 rounded-2xl p-3.5">
+              <div class="flex items-center justify-between mb-3">
+                <span class="text-xs font-bold text-slate-800">월별 출석 분포</span>
+                <div class="flex items-center gap-2 text-[10px] text-slate-500">
+                  <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-emerald-500"></span>출석</span>
+                  <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-rose-400"></span>결석</span>
+                </div>
+              </div>
+              <div class="grid grid-cols-12 gap-1 items-end h-24 pt-2">
+                ${monthly.map(m => {
+                  const pH = Math.round((m.present / maxMonthly) * 100);
+                  const aH = Math.round((m.absent / maxMonthly) * 100);
+                  const tot = m.present + m.absent;
+                  return `
+                    <div class="flex flex-col items-center h-full justify-end">
+                      <div class="w-full flex flex-col justify-end items-center h-16 gap-[1px]" title="${m.month}월: 출석 ${m.present}회 / 결석 ${m.absent}회">
+                        ${m.absent > 0 ? `<div class="w-2.5 sm:w-3.5 rounded-t bg-rose-400" style="height:${Math.max(12, aH)}%"></div>` : ''}
+                        ${m.present > 0 ? `<div class="w-2.5 sm:w-3.5 ${m.absent > 0 ? '' : 'rounded-t'} rounded-b bg-emerald-500" style="height:${Math.max(12, pH)}%"></div>` : ''}
+                        ${tot === 0 ? `<div class="w-2.5 sm:w-3.5 h-1 rounded bg-slate-100"></div>` : ''}
+                      </div>
+                      <span class="text-[10px] font-medium text-slate-500 mt-1">${m.month}</span>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <!-- 날짜별 상세 기록 -->
+            <div>
+              <div class="text-xs font-bold text-slate-800 mb-1.5">${year}년 상세 기록 (${records.length}건)</div>
+              ${records.length === 0 ? `
+                <div class="py-6 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                  ${year}년에 기록된 출석 내역이 없습니다.
+                </div>
+              ` : `
+                <div class="max-h-48 overflow-y-auto border border-slate-200/80 rounded-xl divide-y divide-slate-100 bg-white">
+                  ${records.map(r => `
+                    <div class="flex items-center justify-between px-3.5 py-2 text-xs">
+                      <span class="font-medium text-slate-700">${formatDateKo(r.date)}</span>
+                      <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${r.status === 'present' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-600'}">
+                        ${r.status === 'present' ? '출석' : '결석'}
+                      </span>
+                    </div>
+                  `).join('')}
+                </div>
+              `}
+            </div>
+          </div>
+        `;
+
+        openModal(`${child.name} · ${year}년 출석 현황`, html);
+
+        document.getElementById('statsPrevYear').addEventListener('click', () => openChildYearlyStatsModal(childId, year - 1));
+        document.getElementById('statsNextYear').addEventListener('click', () => openChildYearlyStatsModal(childId, year + 1));
+        document.getElementById('statsYearSelect').addEventListener('change', (e) => {
+          openChildYearlyStatsModal(childId, Number(e.target.value));
         });
       }
 
