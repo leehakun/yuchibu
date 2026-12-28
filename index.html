@@ -179,6 +179,9 @@
     <!-- 3. 명부·등록 -->
     <section id="view-roster" class="hidden fade-in"></section>
 
+    <!-- 3-1. 아이들 얼굴찾기 -->
+    <section id="view-faces" class="hidden fade-in"></section>
+
     <!-- 4. 주간/연간 계획 -->
     <section id="view-plans" class="hidden fade-in"></section>
 
@@ -188,7 +191,7 @@
 
   <!-- 모바일 하단 내비게이션 -->
   <nav class="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 nav-safe-pb">
-    <div class="grid grid-cols-5 h-16" id="mobileNav"></div>
+    <div class="grid grid-cols-6 h-16" id="mobileNav"></div>
   </nav>
 
   <!-- 공용 모달 백드롭 -->
@@ -211,7 +214,7 @@
     (function () {
       'use strict';
 
-      const APP_VERSION = 'v2.1';
+      const APP_VERSION = 'v2.2';
       const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
@@ -239,6 +242,7 @@
         { id: 'child-attendance', label: '아이들 출석', mobileLabel: '아이들', icon: 'smile' },
         { id: 'teacher-attendance', label: '선생님 출석', mobileLabel: '선생님', icon: 'user-check' },
         { id: 'roster', label: '명부·등록', mobileLabel: '명부', icon: 'users' },
+        { id: 'faces', label: '얼굴찾기', mobileLabel: '얼굴', icon: 'layout-grid' },
         { id: 'plans', label: '주간/연간', mobileLabel: '계획', icon: 'calendar-days' },
         { id: 'prayers', label: '기도제목', mobileLabel: '기도', icon: 'heart-handshake' }
       ];
@@ -462,6 +466,10 @@
         annualFilterMonth: 0, // 0 = 전체
         prayerFilterType: 'all', // all | child | teacher | general
         prayerFilterStatus: 'all', // all | praying | answered
+        facesFilterMokjang: '전체',
+        facesSearch: '',
+        facesQuizMode: false,
+        facesRevealed: {},
         data: createDefaultData(),
         currentUser: null,
         firebase: {
@@ -1930,6 +1938,169 @@
         });
       }
 
+      // 아이들 얼굴찾기 (앨범 / 이름 익히기) 탭 렌더링
+      function renderFaces() {
+        const container = document.getElementById('view-faces');
+        if (!container) return;
+
+        const list = state.data.children || [];
+        const groupsSet = new Set();
+        list.forEach(c => groupsSet.add(c.mokjang || '미지정'));
+        const filterOptions = ['전체', ...Array.from(groupsSet)];
+
+        const filtered = list.filter(c => {
+          const grp = c.mokjang || '미지정';
+          return state.facesFilterMokjang === '전체' || grp === state.facesFilterMokjang;
+        }).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko'));
+
+        const q = (state.facesSearch || '').trim().toLowerCase();
+
+        container.innerHTML = `
+          <div class="flex items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 class="text-base font-bold text-slate-900">아이들 얼굴찾기</h2>
+              <p class="text-[11px] text-slate-500 mt-0.5">사진을 눌러 이름과 소속목장을 확인하거나 익혀 보세요.</p>
+            </div>
+            <button type="button" id="btnToggleFacesQuiz" class="tap-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border shadow-sm shrink-0 ${state.facesQuizMode ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}">
+              <i data-lucide="${state.facesQuizMode ? 'eye' : 'eye-off'}" class="w-3.5 h-3.5"></i>
+              <span>${state.facesQuizMode ? '이름 보기' : '이름 가리기'}</span>
+            </button>
+          </div>
+
+          <div class="mb-3 space-y-2">
+            <div class="relative">
+              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+              <input type="text" id="facesSearchInput" value="${escapeHtml(state.facesSearch)}" placeholder="이름 또는 소속목장 검색..." class="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+            </div>
+            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              ${filterOptions.map(opt => {
+                const active = state.facesFilterMokjang === opt;
+                return `<button type="button" data-faces-filter="${escapeHtml(opt)}" class="tap-btn shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border ${active ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">${escapeHtml(opt)}</button>`;
+              }).join('')}
+            </div>
+          </div>
+
+          ${filtered.length === 0 ? `
+            <div class="bg-white rounded-2xl border border-dashed border-slate-300 py-12 text-center text-sm text-slate-500">
+              표시할 아이가 없습니다.<br/>
+              <span class="text-xs text-slate-400">‘명부·등록’ 탭에서 아이들과 얼굴 사진을 등록해 주세요.</span>
+            </div>
+          ` : `
+            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3" id="facesGrid">
+              ${filtered.map(child => {
+                const age = calcAgeLabel(child.birthDate);
+                const revealed = !state.facesQuizMode || !!state.facesRevealed[child.id];
+                const hay = `${child.name || ''} ${child.mokjang || ''}`;
+                const hiddenBySearch = q && !hay.toLowerCase().includes(q);
+                return `
+                  <button type="button" data-face-card="${child.id}" data-face-hay="${escapeHtml(hay)}" class="${hiddenBySearch ? 'hidden' : ''} tap-btn bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden text-left flex flex-col hover:border-emerald-300 transition-colors">
+                    <div class="aspect-square w-full bg-slate-100 relative overflow-hidden flex items-center justify-center">
+                      ${child.photo
+                        ? `<img src="${child.photo}" alt="${escapeHtml(child.name)}" class="w-full h-full object-cover" />`
+                        : `<div class="w-full h-full flex flex-col items-center justify-center ${colorForId(child.id)}"><span class="text-4xl font-extrabold">${revealed ? escapeHtml((child.name || '?').slice(0, 1)) : '?'}</span><span class="text-[10px] font-semibold mt-1 opacity-70">사진 미등록</span></div>`
+                      }
+                      ${child.mokjang && revealed ? `<span class="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/90 text-amber-800 shadow-sm backdrop-blur">${escapeHtml(child.mokjang)}</span>` : ''}
+                    </div>
+                    <div class="p-2.5 text-center w-full">
+                      ${revealed ? `
+                        <div class="text-sm font-bold text-slate-900 truncate">${escapeHtml(child.name)}</div>
+                        <div class="text-[11px] text-slate-500 mt-0.5 truncate">${escapeHtml(child.mokjang || '목장 미지정')}${age ? ` · ${age}` : ''}</div>
+                      ` : `
+                        <div class="text-xs font-bold text-amber-700 py-1">터치해서 확인하기</div>
+                      `}
+                    </div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          `}
+        `;
+
+        document.getElementById('btnToggleFacesQuiz').addEventListener('click', () => {
+          state.facesQuizMode = !state.facesQuizMode;
+          state.facesRevealed = {};
+          renderFaces();
+          if (window.lucide) window.lucide.createIcons();
+        });
+
+        const fSearch = document.getElementById('facesSearchInput');
+        let fComposing = false;
+        const applyFacesSearch = (val) => {
+          state.facesSearch = val;
+          const sq = val.trim().toLowerCase();
+          container.querySelectorAll('[data-face-hay]').forEach(card => {
+            const hay = (card.getAttribute('data-face-hay') || '').toLowerCase();
+            card.classList.toggle('hidden', !!sq && !hay.includes(sq));
+          });
+        };
+        fSearch.addEventListener('compositionstart', () => { fComposing = true; });
+        fSearch.addEventListener('compositionend', (e) => {
+          fComposing = false;
+          applyFacesSearch(e.target.value);
+        });
+        fSearch.addEventListener('input', (e) => {
+          if (fComposing || e.isComposing) return;
+          applyFacesSearch(e.target.value);
+        });
+
+        container.querySelectorAll('[data-faces-filter]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.facesFilterMokjang = btn.getAttribute('data-faces-filter');
+            renderFaces();
+            if (window.lucide) window.lucide.createIcons();
+          });
+        });
+
+        container.querySelectorAll('[data-face-card]').forEach(card => {
+          card.addEventListener('click', () => {
+            const cid = card.getAttribute('data-face-card');
+            if (state.facesQuizMode && !state.facesRevealed[cid]) {
+              state.facesRevealed[cid] = true;
+              renderFaces();
+              if (window.lucide) window.lucide.createIcons();
+              return;
+            }
+            openChildDetailModal(cid);
+          });
+        });
+      }
+
+      function openChildDetailModal(childId) {
+        const child = (state.data.children || []).find(c => c.id === childId);
+        if (!child) return;
+        const age = calcAgeLabel(child.birthDate);
+        const html = `
+          <div class="space-y-4">
+            <div class="flex flex-col items-center text-center">
+              ${child.photo
+                ? `<img src="${child.photo}" alt="${escapeHtml(child.name)}" class="w-36 h-36 rounded-3xl object-cover border border-slate-200 shadow-sm bg-slate-100" />`
+                : `<div class="w-32 h-32 rounded-3xl ${colorForId(child.id)} flex items-center justify-center text-5xl font-extrabold shadow-sm">${escapeHtml((child.name || '?').slice(0, 1))}</div>`
+              }
+              <h3 class="text-xl font-extrabold text-slate-900 mt-3">${escapeHtml(child.name)}</h3>
+              <div class="flex items-center justify-center gap-1.5 mt-1.5 flex-wrap">
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">${escapeHtml(child.mokjang || '목장 미지정')}</span>
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">${escapeHtml(child.baptized || '미세례')}</span>
+                ${age ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-50 text-sky-700 border border-sky-200">${age}</span>` : ''}
+              </div>
+            </div>
+
+            <div class="bg-slate-50 rounded-2xl border border-slate-200/80 p-3.5 text-xs space-y-1.5 text-slate-700">
+              <div><strong class="text-slate-900">생년월일:</strong> ${escapeHtml(child.birthDate || '미입력')}</div>
+              <div><strong class="text-slate-900">부모님 연락처:</strong> ${escapeHtml(child.parentPhone || '미입력')}</div>
+              <div><strong class="text-slate-900">특이사항:</strong> ${escapeHtml(child.notes || '없음')}</div>
+            </div>
+
+            <div class="flex gap-2">
+              <button type="button" id="btnFaceToStats" class="tap-btn flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">연도별 출석 현황</button>
+              <button type="button" id="btnCloseFaceDetail" class="tap-btn px-4 h-10 rounded-xl border border-slate-200 bg-white text-slate-600 text-xs font-bold">닫기</button>
+            </div>
+          </div>
+        `;
+        openModal(`${child.name} 정보`, html);
+        document.getElementById('btnCloseFaceDetail').addEventListener('click', closeModal);
+        document.getElementById('btnFaceToStats').addEventListener('click', () => openChildYearlyStatsModal(childId));
+      }
+
       // 주간/연간 계획 렌더링
       function renderPlans() {
         const container = document.getElementById('view-plans');
@@ -2780,13 +2951,14 @@
 
       function renderAll() {
         renderNav();
-        ['child-attendance', 'teacher-attendance', 'roster', 'plans', 'prayers'].forEach(id => {
+        ['child-attendance', 'teacher-attendance', 'roster', 'faces', 'plans', 'prayers'].forEach(id => {
           const el = document.getElementById(`view-${id}`);
           if (el) el.classList.toggle('hidden', state.activeTab !== id);
         });
         renderAttendanceSection('child');
         renderAttendanceSection('teacher');
         renderRoster();
+        renderFaces();
         renderPlans();
         renderPrayers();
         if (window.lucide) window.lucide.createIcons();
