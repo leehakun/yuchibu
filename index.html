@@ -73,8 +73,7 @@
         <p id="loginError" class="hidden text-xs font-medium text-rose-600 leading-relaxed"></p>
         <button type="submit" class="tap-btn w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm">로그인</button>
         <div class="text-[11px] text-slate-500 text-center bg-slate-50 rounded-xl p-2.5 border border-slate-100 leading-relaxed">
-          처음이신가요? 위 <strong>회원가입</strong> 탭에서 이메일로 가입해 주세요.<br/>
-          초기 관리자 가입 비밀번호: <strong class="text-slate-700">1234</strong> (설정에서 변경 가능)
+          처음이신가요? 위 <strong>회원가입</strong> 탭에서 이메일로 가입해 주세요.
         </div>
       </form>
 
@@ -106,6 +105,7 @@
         <p id="signupError" class="hidden text-xs font-medium text-rose-600 leading-relaxed"></p>
         <button type="submit" class="tap-btn w-full h-11 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold shadow-sm">가입하고 시작하기</button>
       </form>
+      <div id="authVersionBadge" class="mt-4 pt-3 border-t border-slate-100 text-center text-[11px] font-medium text-slate-400"></div>
     </div>
   </div>
 
@@ -117,7 +117,10 @@
           <i data-lucide="sprout" class="w-4.5 h-4.5"></i>
         </div>
         <div class="min-w-0">
-          <h1 class="text-[15px] font-bold tracking-tight text-slate-900 truncate">유치부 통합관리</h1>
+          <div class="flex items-center gap-1.5 min-w-0">
+            <h1 class="text-[15px] font-bold tracking-tight text-slate-900 truncate">유치부 통합관리</h1>
+            <span id="headerVersionBadge" class="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 text-[10px] font-bold shrink-0"></span>
+          </div>
           <div class="flex items-center gap-1.5">
             <span id="syncDot" class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
             <span id="syncLabel" class="text-[11px] font-medium text-slate-500 truncate">로컬 저장 모드 (데모)</span>
@@ -183,6 +186,8 @@
     (function () {
       'use strict';
 
+      const APP_VERSION = 'v1.6';
+      const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
 
@@ -884,7 +889,7 @@
                 ? `${childAge ? childAge + ' · ' : ''}${escapeHtml(person.baptized || '미세례')}${person.notes ? ' · ' + escapeHtml(person.notes) : ''}`
                 : `${escapeHtml(person.phone || '')}${person.notes ? ' · ' + escapeHtml(person.notes) : ''}`;
               return `
-                <div class="bg-white rounded-2xl border ${status === 'present' ? 'border-emerald-300 bg-emerald-50/20' : status === 'absent' ? 'border-rose-200 bg-rose-50/15' : 'border-slate-200/80'} p-3.5 shadow-sm flex items-center gap-3">
+                <div data-att-card-name="${escapeHtml(person.name)}" class="bg-white rounded-2xl border ${status === 'present' ? 'border-emerald-300 bg-emerald-50/20' : status === 'absent' ? 'border-rose-200 bg-rose-50/15' : 'border-slate-200/80'} p-3.5 shadow-sm flex items-center gap-3">
                   ${avatarHtml(person, 'w-12 h-12 text-base')}
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5 flex-wrap">
@@ -934,16 +939,25 @@
         });
 
         const searchEl = container.querySelector(`#${type}-search`);
+        let attComposing = false;
+        const applyAttSearch = (val) => {
+          if (isChild) state.childSearch = val;
+          else state.teacherSearch = val;
+          const q = val.trim().toLowerCase();
+          const cards = container.querySelectorAll('[data-att-card-name]');
+          cards.forEach(card => {
+            const name = (card.getAttribute('data-att-card-name') || '').toLowerCase();
+            card.classList.toggle('hidden', !!q && !name.includes(q));
+          });
+        };
+        searchEl.addEventListener('compositionstart', () => { attComposing = true; });
+        searchEl.addEventListener('compositionend', (e) => {
+          attComposing = false;
+          applyAttSearch(e.target.value);
+        });
         searchEl.addEventListener('input', (e) => {
-          if (isChild) state.childSearch = e.target.value;
-          else state.teacherSearch = e.target.value;
-          renderAttendanceSection(type);
-          if (window.lucide) window.lucide.createIcons();
-          const newInput = document.getElementById(`${type}-search`);
-          if (newInput) {
-            newInput.focus();
-            newInput.setSelectionRange(newInput.value.length, newInput.value.length);
-          }
+          if (attComposing || e.isComposing) return;
+          applyAttSearch(e.target.value);
         });
 
         container.querySelectorAll(`[data-${type}-filter]`).forEach(btn => {
@@ -1023,8 +1037,9 @@
               </div>
             ` : filtered.map(p => {
               if (isChild) {
+                const hayChild = `${p.name || ''} ${p.mokjang || ''} ${p.parentPhone || ''} ${p.notes || ''}`;
                 return `
-                  <div class="bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm flex items-start gap-3">
+                  <div data-roster-hay="${escapeHtml(hayChild)}" class="bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm flex items-start gap-3">
                     ${avatarHtml(p, 'w-14 h-14 text-lg')}
                     <div class="min-w-0 flex-1">
                       <div class="flex items-center gap-1.5 flex-wrap">
@@ -1043,8 +1058,9 @@
                   </div>
                 `;
               } else {
+                const hayTeacher = `${p.name || ''} ${p.role || ''} ${p.phone || ''} ${p.notes || ''}`;
                 return `
-                  <div class="bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm flex items-start gap-3">
+                  <div data-roster-hay="${escapeHtml(hayTeacher)}" class="bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm flex items-start gap-3">
                     ${avatarHtml(p, 'w-14 h-14 text-lg')}
                     <div class="min-w-0 flex-1">
                       <div class="flex items-center gap-1.5 flex-wrap">
@@ -1075,15 +1091,24 @@
           });
         });
 
-        container.querySelector('#rosterSearch').addEventListener('input', (e) => {
-          state.rosterSearch = e.target.value;
-          renderRoster();
-          if (window.lucide) window.lucide.createIcons();
-          const inp = document.getElementById('rosterSearch');
-          if (inp) {
-            inp.focus();
-            inp.setSelectionRange(inp.value.length, inp.value.length);
-          }
+        const rSearchEl = container.querySelector('#rosterSearch');
+        let rComposing = false;
+        const applyRosterSearch = (val) => {
+          state.rosterSearch = val;
+          const q = val.trim().toLowerCase();
+          container.querySelectorAll('[data-roster-hay]').forEach(card => {
+            const hay = (card.getAttribute('data-roster-hay') || '').toLowerCase();
+            card.classList.toggle('hidden', !!q && !hay.includes(q));
+          });
+        };
+        rSearchEl.addEventListener('compositionstart', () => { rComposing = true; });
+        rSearchEl.addEventListener('compositionend', (e) => {
+          rComposing = false;
+          applyRosterSearch(e.target.value);
+        });
+        rSearchEl.addEventListener('input', (e) => {
+          if (rComposing || e.isComposing) return;
+          applyRosterSearch(e.target.value);
         });
 
         container.querySelector('#btnBulkImport').addEventListener('click', () => {
@@ -1391,7 +1416,7 @@
               </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-700 mb-1">생년월일</label>
-                <input type="date" name="birthDate" value="${escapeHtml(existing?.birthDate || '')}" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+                <input type="text" name="birthDate" id="memberBirthDateInput" inputmode="numeric" maxlength="10" value="${escapeHtml(existing?.birthDate || '')}" placeholder="예: 2021-05-14" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
               </div>
             </div>
 
@@ -1451,6 +1476,17 @@
             : (isChild ? '아이 등록' : '선생님 등록'),
           formHtml
         );
+
+        const birthInput = document.getElementById('memberBirthDateInput');
+        if (birthInput) {
+          birthInput.addEventListener('input', (e) => {
+            const digits = e.target.value.replace(/\D/g, '').slice(0, 8);
+            let formatted = digits;
+            if (digits.length > 6) formatted = `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6)}`;
+            else if (digits.length > 4) formatted = `${digits.slice(0, 4)}-${digits.slice(4)}`;
+            e.target.value = formatted;
+          });
+        }
 
         const refreshPhotoPreview = () => {
           const wrap = document.getElementById('photoPreviewWrap');
@@ -1527,7 +1563,7 @@
               name,
               parentPhone: String(fd.get('parentPhone') || '').trim(),
               baptized: String(fd.get('baptized') || '미세례'),
-              birthDate: String(fd.get('birthDate') || ''),
+              birthDate: normalizeDateStr(fd.get('birthDate') || ''),
               photo: currentPhoto,
               notes: String(fd.get('notes') || '').trim(),
               mokjang: String(fd.get('mokjang') || '').trim()
@@ -1544,7 +1580,7 @@
               id: existing ? existing.id : uid('t'),
               name,
               phone: String(fd.get('phone') || '').trim(),
-              birthDate: String(fd.get('birthDate') || ''),
+              birthDate: normalizeDateStr(fd.get('birthDate') || ''),
               photo: currentPhoto,
               role: String(fd.get('role') || '').trim(),
               notes: String(fd.get('notes') || '').trim()
@@ -2285,6 +2321,11 @@
       document.getElementById('modalBackdrop').addEventListener('click', (e) => {
         if (e.target.id === 'modalBackdrop') closeModal();
       });
+
+      const headerVer = document.getElementById('headerVersionBadge');
+      const authVer = document.getElementById('authVersionBadge');
+      if (headerVer) headerVer.textContent = APP_VERSION;
+      if (authVer) authVer.textContent = `유치부 통합관리 ${APP_VERSION} · 업데이트 ${APP_UPDATED}`;
 
       loadLocalData();
       if (!state.firebase.configStr) {
