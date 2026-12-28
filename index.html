@@ -212,6 +212,48 @@
     </div>
   </div>
 
+  <!-- 얼굴 사진 자르기(크롭) 전용 모달 -->
+  <div id="cropModalBackdrop" class="hidden fixed inset-0 z-[58] bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-xs bg-white rounded-3xl shadow-2xl overflow-hidden fade-in">
+      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-100">
+        <h3 class="text-sm font-bold text-slate-900">얼굴 영역 자르기</h3>
+        <button type="button" id="btnCropClose" class="tap-btn p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="p-4 space-y-3">
+        <p class="text-[11px] text-slate-500 text-center">사진을 드래그해 얼굴을 원 안에 맞추고 확대/축소해 주세요.</p>
+        <div class="relative mx-auto w-[240px] h-[240px] rounded-2xl overflow-hidden bg-slate-900 touch-none select-none cursor-grab active:cursor-grabbing" id="cropStage">
+          <canvas id="cropCanvas" width="240" height="240" class="w-full h-full block"></canvas>
+          <!-- 원형 얼굴 가이드 -->
+          <div class="pointer-events-none absolute inset-0 rounded-2xl" style="box-shadow: 0 0 0 999px rgba(15,23,42,0.45); clip-path: inset(0);">
+          </div>
+          <div class="pointer-events-none absolute inset-2 rounded-full border-2 border-dashed border-white/85"></div>
+        </div>
+
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+            <span>확대 / 축소</span>
+            <span id="cropZoomLabel">1.0×</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" id="btnZoomOut" class="tap-btn w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 font-bold text-sm flex items-center justify-center">-</button>
+            <input type="range" id="cropZoomRange" min="1" max="3.5" step="0.05" value="1" class="flex-1 accent-emerald-600" />
+            <button type="button" id="btnZoomIn" class="tap-btn w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 font-bold text-sm flex items-center justify-center">+</button>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 pt-1">
+          <button type="button" id="btnCropReset" class="tap-btn px-3 py-2 rounded-xl border border-slate-200 text-[11px] font-bold text-slate-600 hover:bg-slate-50">가운데 맞춤</button>
+          <div class="flex gap-1.5">
+            <button type="button" id="btnCropCancel" class="tap-btn px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">취소</button>
+            <button type="button" id="btnCropApply" class="tap-btn px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">자르기 저장</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 토스트 알림 -->
   <div id="toast" class="hidden fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium shadow-lg whitespace-nowrap toast-in"></div>
 
@@ -219,7 +261,7 @@
     (function () {
       'use strict';
 
-      const APP_VERSION = 'v2.3';
+      const APP_VERSION = 'v2.4';
       const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
@@ -730,6 +772,163 @@
               ctx.drawImage(img, sx, sy, size, size, 0, 0, MAX, MAX);
               const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
               resolve(dataUrl);
+            };
+            img.src = ev.target.result;
+          };
+          reader.readAsDataURL(file);
+        });
+      }
+
+      // 인터랙티브 얼굴 자르기(드래그·확대/축소) 후 180×180px 초저용량 JPEG 압축 반환
+      function openFaceCropModal(file) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('파일을 읽을 수 없습니다.'));
+          reader.onload = (ev) => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('이미지 형식을 확인해 주세요.'));
+            img.onload = () => {
+              const backdrop = document.getElementById('cropModalBackdrop');
+              const canvas = document.getElementById('cropCanvas');
+              const ctx = canvas.getContext('2d');
+              const zoomRange = document.getElementById('cropZoomRange');
+              const zoomLabel = document.getElementById('cropZoomLabel');
+              const VIEW = 240;
+
+              // 이미지가 정사각형 뷰포트를 꽉 채우는 기본 배율
+              const baseScale = Math.max(VIEW / img.width, VIEW / img.height);
+              let zoom = 1;
+              let offsetX = 0;
+              let offsetY = 0;
+              let dragging = false;
+              let lastX = 0;
+              let lastY = 0;
+
+              const clampOffsets = () => {
+                const scale = baseScale * zoom;
+                const drawW = img.width * scale;
+                const drawH = img.height * scale;
+                const maxX = Math.max(0, (drawW - VIEW) / 2);
+                const maxY = Math.max(0, (drawH - VIEW) / 2);
+                offsetX = Math.max(-maxX, Math.min(maxX, offsetX));
+                offsetY = Math.max(-maxY, Math.min(maxY, offsetY));
+              };
+
+              const draw = () => {
+                clampOffsets();
+                const scale = baseScale * zoom;
+                const drawW = img.width * scale;
+                const drawH = img.height * scale;
+                ctx.fillStyle = '#0F172A';
+                ctx.fillRect(0, 0, VIEW, VIEW);
+                ctx.drawImage(
+                  img,
+                  (VIEW - drawW) / 2 + offsetX,
+                  (VIEW - drawH) / 2 + offsetY,
+                  drawW,
+                  drawH
+                );
+                zoomLabel.textContent = `${zoom.toFixed(1)}×`;
+              };
+
+              const onPointerDown = (e) => {
+                dragging = true;
+                lastX = e.clientX;
+                lastY = e.clientY;
+                if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
+              };
+              const onPointerMove = (e) => {
+                if (!dragging) return;
+                offsetX += e.clientX - lastX;
+                offsetY += e.clientY - lastY;
+                lastX = e.clientX;
+                lastY = e.clientY;
+                draw();
+              };
+              const onPointerUp = () => { dragging = false; };
+
+              const onZoomInput = () => {
+                zoom = Number(zoomRange.value);
+                draw();
+              };
+              const onZoomOut = () => {
+                zoom = Math.max(1, Number((zoom - 0.2).toFixed(2)));
+                zoomRange.value = String(zoom);
+                draw();
+              };
+              const onZoomIn = () => {
+                zoom = Math.min(3.5, Number((zoom + 0.2).toFixed(2)));
+                zoomRange.value = String(zoom);
+                draw();
+              };
+              const onReset = () => {
+                zoom = 1;
+                offsetX = 0;
+                offsetY = 0;
+                zoomRange.value = '1';
+                draw();
+              };
+
+              const cleanup = () => {
+                backdrop.classList.add('hidden');
+                canvas.removeEventListener('pointerdown', onPointerDown);
+                canvas.removeEventListener('pointermove', onPointerMove);
+                canvas.removeEventListener('pointerup', onPointerUp);
+                canvas.removeEventListener('pointercancel', onPointerUp);
+                zoomRange.removeEventListener('input', onZoomInput);
+                document.getElementById('btnZoomOut').removeEventListener('click', onZoomOut);
+                document.getElementById('btnZoomIn').removeEventListener('click', onZoomIn);
+                document.getElementById('btnCropReset').removeEventListener('click', onReset);
+                document.getElementById('btnCropCancel').removeEventListener('click', onCancel);
+                document.getElementById('btnCropClose').removeEventListener('click', onCancel);
+                document.getElementById('btnCropApply').removeEventListener('click', onApply);
+              };
+
+              const onCancel = () => {
+                cleanup();
+                resolve(null);
+              };
+
+              const onApply = () => {
+                const OUT = 180;
+                const outCanvas = document.createElement('canvas');
+                outCanvas.width = OUT;
+                outCanvas.height = OUT;
+                const octx = outCanvas.getContext('2d');
+                octx.fillStyle = '#FFFFFF';
+                octx.fillRect(0, 0, OUT, OUT);
+                const scale = baseScale * zoom;
+                const drawW = img.width * scale;
+                const drawH = img.height * scale;
+                const ratio = OUT / VIEW;
+                octx.drawImage(
+                  img,
+                  ((VIEW - drawW) / 2 + offsetX) * ratio,
+                  ((VIEW - drawH) / 2 + offsetY) * ratio,
+                  drawW * ratio,
+                  drawH * ratio
+                );
+                const dataUrl = outCanvas.toDataURL('image/jpeg', 0.72);
+                cleanup();
+                resolve(dataUrl);
+              };
+
+              zoomRange.value = '1';
+              backdrop.classList.remove('hidden');
+              if (window.lucide) window.lucide.createIcons();
+              draw();
+
+              canvas.addEventListener('pointerdown', onPointerDown);
+              canvas.addEventListener('pointermove', onPointerMove);
+              canvas.addEventListener('pointerup', onPointerUp);
+              canvas.addEventListener('pointercancel', onPointerUp);
+              zoomRange.addEventListener('input', onZoomInput);
+              document.getElementById('btnZoomOut').addEventListener('click', onZoomOut);
+              document.getElementById('btnZoomIn').addEventListener('click', onZoomIn);
+              document.getElementById('btnCropReset').addEventListener('click', onReset);
+              document.getElementById('btnCropCancel').addEventListener('click', onCancel);
+              document.getElementById('btnCropClose').addEventListener('click', onCancel);
+              document.getElementById('btnCropApply').addEventListener('click', onApply);
             };
             img.src = ev.target.result;
           };
@@ -1848,12 +2047,18 @@
           const file = e.target.files && e.target.files[0];
           if (!file) return;
           try {
-            currentPhoto = await compressImageFile(file);
+            const cropped = await openFaceCropModal(file);
+            if (!cropped) {
+              e.target.value = '';
+              return;
+            }
+            currentPhoto = cropped;
             refreshPhotoPreview();
-            showToast(`사진이 약 ${estimateBase64KB(currentPhoto)}KB로 압축되었습니다.`);
+            showToast(`얼굴이 약 ${estimateBase64KB(currentPhoto)}KB 저용량으로 저장 준비되었습니다.`);
           } catch (err) {
             showToast(err.message || '사진 처리에 실패했습니다.');
           }
+          e.target.value = '';
         });
 
         const removePhotoBtn = document.getElementById('btnRemovePhoto');
