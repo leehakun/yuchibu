@@ -652,6 +652,7 @@
         teacherSearch: '',
         rosterSubTab: 'children',
         rosterSearch: '',
+        rosterAgeFilter: '전체',
         planSubTab: 'weekly',
         annualFilterMonth: 0, // 0 = 전체
         prayerFilterType: 'all', // all | child | teacher | general
@@ -1869,11 +1870,31 @@
         const isChild = state.rosterSubTab === 'children';
         const list = isChild ? state.data.children : state.data.teachers;
         const q = state.rosterSearch.trim().toLowerCase();
+        const activeAge = isChild ? (state.rosterAgeFilter || '전체') : '전체';
         const sortedAll = list.slice().sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko'));
+        const getRosterAge = (p) => (isChild ? (calcAgeLabel(p.birthDate) || '미입력') : '');
         const getRosterHay = (p) => isChild
-          ? `${p.name || ''} ${p.mokjang || ''} ${getFatherPhone(p)} ${getMotherPhone(p)} ${p.notes || ''}`
+          ? `${p.name || ''} ${calcAgeLabel(p.birthDate) || ''} ${p.mokjang || ''} ${getFatherPhone(p)} ${getMotherPhone(p)} ${p.notes || ''}`
           : `${p.name || ''} ${p.role || ''} ${p.mokjang || ''} ${p.phone || ''} ${p.notes || ''}`;
-        const hasVisibleMatch = sortedAll.some(p => !q || getRosterHay(p).toLowerCase().includes(q));
+        const ageCounts = new Map();
+        if (isChild) {
+          sortedAll.forEach(p => {
+            const ag = getRosterAge(p);
+            ageCounts.set(ag, (ageCounts.get(ag) || 0) + 1);
+          });
+        }
+        const ageOptions = isChild
+          ? ['전체', ...Array.from(ageCounts.keys()).sort((a, b) => {
+              if (a === '미입력') return 1;
+              if (b === '미입력') return -1;
+              return (parseInt(a, 10) || 99) - (parseInt(b, 10) || 99);
+            })]
+          : [];
+        const hasVisibleMatch = sortedAll.some(p => {
+          const matchQ = !q || getRosterHay(p).toLowerCase().includes(q);
+          const matchA = !isChild || activeAge === '전체' || getRosterAge(p) === activeAge;
+          return matchQ && matchA;
+        });
 
         container.innerHTML = `
           <div class="flex items-center justify-between gap-2 mb-3">
@@ -1909,13 +1930,22 @@
           </div>
 
           ${!isChild ? renderTeacherBirthdayBanner() : ''}
-          <div class="relative mb-3">
+          <div class="relative ${isChild && ageOptions.length > 1 ? 'mb-2' : 'mb-3'}">
             <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-            <input type="text" id="rosterSearch" value="${escapeHtml(state.rosterSearch)}" placeholder="${isChild ? '이름, 소속목장, 연락처 검색...' : '이름, 역할, 연락처 검색...'}" class="w-full h-10 pl-9 pr-9 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+            <input type="text" id="rosterSearch" value="${escapeHtml(state.rosterSearch)}" placeholder="${isChild ? '이름, 나이(예: 6세), 목장, 연락처 검색...' : '이름, 역할, 연락처 검색...'}" class="w-full h-10 pl-9 pr-9 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
             <button type="button" id="btnClearRosterSearch" class="${state.rosterSearch ? '' : 'hidden'} tap-btn absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center" aria-label="검색어 지우기">
               <i data-lucide="x" class="w-3.5 h-3.5"></i>
             </button>
           </div>
+          ${isChild && ageOptions.length > 1 ? `
+            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2.5 mb-1">
+              ${ageOptions.map(ag => {
+                const cnt = ag === '전체' ? sortedAll.length : (ageCounts.get(ag) || 0);
+                const on = activeAge === ag;
+                return `<button type="button" data-roster-age-btn="${escapeHtml(ag)}" class="tap-btn shrink-0 px-3 py-1.5 rounded-full text-xs font-bold border transition-colors ${on ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">${escapeHtml(ag)} <span class="${on ? 'text-emerald-100' : 'text-slate-400'} font-semibold">${cnt}</span></button>`;
+              }).join('')}
+            </div>
+          ` : ''}
 
           <div class="space-y-2.5">
             <div id="rosterEmptyState" class="${sortedAll.length === 0 || !hasVisibleMatch ? '' : 'hidden'} bg-white rounded-2xl border border-dashed border-slate-300 py-10 text-center text-sm text-slate-500">
@@ -1923,11 +1953,12 @@
             </div>
             ${sortedAll.map(p => {
               const hay = getRosterHay(p);
-              const isHidden = !!q && !hay.toLowerCase().includes(q);
+              const ageKey = getRosterAge(p);
+              const isHidden = (!!q && !hay.toLowerCase().includes(q)) || (isChild && activeAge !== '전체' && ageKey !== activeAge);
               if (isChild) {
                 const hayChild = hay;
                 return `
-                  <div data-roster-hay="${escapeHtml(hayChild)}" class="${isHidden ? 'hidden ' : ''}bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm flex items-start gap-3">
+                  <div data-roster-hay="${escapeHtml(hayChild)}" data-roster-age="${escapeHtml(ageKey)}" class="${isHidden ? 'hidden ' : ''}bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm flex items-start gap-3">
                     ${avatarHtml(p, 'w-14 h-14 text-lg')}
                     <div class="min-w-0 flex-1">
                       <div class="flex items-center gap-1.5 flex-wrap">
@@ -1993,6 +2024,7 @@
           btn.addEventListener('click', () => {
             state.rosterSubTab = btn.dataset.rosterTab;
             state.rosterSearch = '';
+            state.rosterAgeFilter = '전체';
             renderRoster();
             if (window.lucide) window.lucide.createIcons();
           });
@@ -2005,10 +2037,12 @@
         const applyRosterSearch = (val) => {
           state.rosterSearch = val;
           const q = val.trim().toLowerCase();
+          const curAge = isChild ? (state.rosterAgeFilter || '전체') : '전체';
           let visibleCount = 0;
           container.querySelectorAll('[data-roster-hay]').forEach(card => {
             const hay = (card.getAttribute('data-roster-hay') || '').toLowerCase();
-            const hide = !!q && !hay.includes(q);
+            const cAge = card.getAttribute('data-roster-age') || '';
+            const hide = (!!q && !hay.includes(q)) || (isChild && curAge !== '전체' && cAge !== curAge);
             card.classList.toggle('hidden', hide);
             if (!hide) visibleCount++;
           });
@@ -2032,6 +2066,18 @@
             rSearchEl.focus();
           });
         }
+        container.querySelectorAll('[data-roster-age-btn]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.rosterAgeFilter = btn.getAttribute('data-roster-age-btn') || '전체';
+            container.querySelectorAll('[data-roster-age-btn]').forEach(b => {
+              const on = b.getAttribute('data-roster-age-btn') === state.rosterAgeFilter;
+              b.className = `tap-btn shrink-0 px-3 py-1.5 rounded-full text-xs font-bold border transition-colors ${on ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`;
+              const sp = b.querySelector('span');
+              if (sp) sp.className = `${on ? 'text-emerald-100' : 'text-slate-400'} font-semibold`;
+            });
+            applyRosterSearch(rSearchEl ? rSearchEl.value : state.rosterSearch);
+          });
+        });
         rSearchEl.addEventListener('compositionstart', () => { rComposing = true; });
         rSearchEl.addEventListener('compositionend', (e) => {
           rComposing = false;
@@ -4978,4 +5024,4 @@
     })();
   </script>
 </body>
-</html>
+</html
