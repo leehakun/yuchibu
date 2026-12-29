@@ -265,7 +265,7 @@
     (function () {
       'use strict';
 
-      const APP_VERSION = 'v3.1';
+      const APP_VERSION = 'v3.2';
       const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
@@ -2056,7 +2056,6 @@
         });
 
         container.querySelector('#btnAddMember').addEventListener('click', () => {
-          if (!requireAdmin()) return;
           openMemberModal(isChild ? 'child' : 'teacher', null);
         });
 
@@ -2068,7 +2067,6 @@
 
         container.querySelectorAll('[data-edit-member]').forEach(btn => {
           btn.addEventListener('click', () => {
-            if (!requireAdmin()) return;
             const id = btn.dataset.editMember;
             const target = list.find(x => x.id === id);
             if (target) openMemberModal(isChild ? 'child' : 'teacher', target);
@@ -2712,53 +2710,128 @@
 
             const wb = XLSX.utils.book_new();
 
-            // Sheet 1: 개인별 출결 요약 + 날짜별 O/X
-            const headers = isChild
-              ? ['이름', '성별', '생년월일', '나이', '소속목장', '세례여부', '아버지연락처', '어머니연락처', '시스템등록일', '출석', '결석', '미체크', '출석률(%)', ...yearDates.map(d => d.slice(5))]
-              : ['이름', '역할', '담당목장', '연락처', '생년월일', '시스템등록일', '출석', '결석', '미체크', '출석률(%)', ...yearDates.map(d => d.slice(5))];
+            // 체크된(출석/결석 기록이 있는) 날짜만 M/D 형식으로 표시
+            const checkedDates = yearDates.filter(d => {
+              const dayMap = attRoot[d];
+              if (!dayMap) return false;
+              return memberRows.some(r => dayMap[r.member.id] === 'present' || dayMap[r.member.id] === 'absent');
+            });
+            const fmtMD = (iso) => {
+              const parts = String(iso || '').split('-');
+              if (parts.length !== 3) return String(iso || '');
+              return `${parseInt(parts[1], 10)}/${parseInt(parts[2], 10)}`;
+            };
+            const fmtYYMMDD = (raw) => {
+              const norm = normalizeDateStr(raw || '');
+              const p = /^(\d{4})-(\d{2})-(\d{2})$/.exec(norm);
+              if (!p) return raw || '';
+              return `${p[1].slice(2)}.${p[2]}.${p[3]}`;
+            };
+            const dateHeaders = checkedDates.map(fmtMD);
 
-            const aoa = [headers];
-            memberRows.forEach(row => {
-              const m = row.member;
-              const dateCells = yearDates.map(d => {
-                const st = attRoot[d] && attRoot[d][m.id];
-                return st === 'present' ? 'O' : (st === 'absent' ? 'X' : '');
+            // Sheet 1: 출석부 양식 (목장별 묶음 + 목장명 셀 병합 + 체크된 날짜만)
+            const aoa = [];
+            const merges = [];
+            if (isChild) {
+              const preferredOrder = ['노아', '요셉', '다니엘', '모세', '바울'];
+              const groupMap = new Map();
+              memberRows.forEach(row => {
+                const g = (row.member.mokjang || '').trim() || '미지정';
+                if (!groupMap.has(g)) groupMap.set(g, []);
+                groupMap.get(g).push(row);
               });
-              if (isChild) {
+              const groupNames = Array.from(groupMap.keys()).sort((a, b) => {
+                const ia = preferredOrder.indexOf(a);
+                const ib = preferredOrder.indexOf(b);
+                if (ia >= 0 && ib >= 0) return ia - ib;
+                if (ia >= 0) return -1;
+                if (ib >= 0) return 1;
+                if (a === '미지정') return 1;
+                if (b === '미지정') return -1;
+                return a.localeCompare(b, 'ko');
+              });
+
+              const calcAgeNum = (bd) => {
+                const lbl = calcAgeLabel(bd);
+                const n = parseInt(lbl, 10);
+                return Number.isFinite(n) ? n : 99;
+              };
+
+              groupNames.forEach((gName, gIdx) => {
+                if (gIdx > 0) aoa.push([]); // 목장 간 빈 줄
+                aoa.push(['번호', '목장명', '전화번호', '생년월일', '이름', '나이', '성별', ...dateHeaders, '출석', '결석', '출석률(%)']);
+                const gRows = groupMap.get(gName).slice().sort((a, b) => {
+                  const ageDiff = calcAgeNum(a.member.birthDate) - calcAgeNum(b.member.birthDate);
+                  if (ageDiff !== 0) return ageDiff;
+                  return (a.member.name || '').localeCompare(b.member.name || '', 'ko');
+                });
+
+                const teacherNames = (state.data.teachers || [])
+                  .filter(t => (t.mokjang || '').trim() === gName)
+                  .map(t => t.name)
+                  .filter(Boolean);
+                const mokjangCellText = teacherNames.length > 0 ? `${gName}\n\n${teacherNames.join('\n')}` : gName;
+
+                const startRowIdx = aoa.length;
+                gRows.forEach((row, i) => {
+                  const m = row.member;
+                  const mp = getMotherPhone(m);
+                  const fp = getFatherPhone(m);
+                  const phoneStr = (mp && fp && mp !== fp) ? `${mp} / ${fp}` : (mp || fp || '');
+                  const ageNum = calcAgeNum(m.birthDate);
+                  const dateCells = checkedDates.map(d => {
+                    const st = attRoot[d] && attRoot[d][m.id];
+                    return st === 'present' ? 'O' : (st === 'absent' ? 'X' : '');
+                  });
+                  aoa.push([
+                    i + 1,
+                    i === 0 ? mokjangCellText : '',
+                    phoneStr,
+                    fmtYYMMDD(m.birthDate),
+                    m.name || '',
+                    ageNum === 99 ? '' : ageNum,
+                    m.gender || '',
+                    ...dateCells,
+                    row.present,
+                    row.absent,
+                    row.rate === null ? '' : row.rate
+                  ]);
+                });
+                const endRowIdx = aoa.length - 1;
+                if (endRowIdx > startRowIdx) {
+                  merges.push({ s: { r: startRowIdx, c: 1 }, e: { r: endRowIdx, c: 1 } });
+                }
+              });
+            } else {
+              aoa.push(['번호', '역할', '담당목장', '전화번호', '생년월일', '이름', '등록일', ...dateHeaders, '출석', '결석', '출석률(%)']);
+              memberRows.forEach((row, i) => {
+                const m = row.member;
+                const dateCells = checkedDates.map(d => {
+                  const st = attRoot[d] && attRoot[d][m.id];
+                  return st === 'present' ? 'O' : (st === 'absent' ? 'X' : '');
+                });
                 aoa.push([
-                  m.name || '',
-                  m.gender || '',
-                  m.birthDate || '',
-                  calcAgeLabel(m.birthDate) || '',
-                  m.mokjang || '',
-                  m.baptized || '미세례',
-                  getFatherPhone(m) || '',
-                  getMotherPhone(m) || '',
-                  m.createdAt || '',
-                  row.present,
-                  row.absent,
-                  row.unchecked,
-                  row.rate === null ? '' : row.rate,
-                  ...dateCells
-                ]);
-              } else {
-                aoa.push([
-                  m.name || '',
+                  i + 1,
                   m.role || '교사',
                   m.mokjang || '',
                   m.phone || '',
-                  m.birthDate || '',
+                  fmtYYMMDD(m.birthDate),
+                  m.name || '',
                   m.createdAt || '',
+                  ...dateCells,
                   row.present,
                   row.absent,
-                  row.unchecked,
-                  row.rate === null ? '' : row.rate,
-                  ...dateCells
+                  row.rate === null ? '' : row.rate
                 ]);
-              }
-            });
+              });
+            }
+
             const wsSummary = XLSX.utils.aoa_to_sheet(aoa);
-            XLSX.utils.book_append_sheet(wb, wsSummary, `${year}년_출결요약`);
+            if (merges.length > 0) wsSummary['!merges'] = merges;
+            wsSummary['!cols'] = isChild
+              ? [{ wch: 5 }, { wch: 11 }, { wch: 18 }, { wch: 10 }, { wch: 9 }, { wch: 6 }, { wch: 6 }, ...checkedDates.map(() => ({ wch: 6.5 })), { wch: 6 }, { wch: 6 }, { wch: 10 }]
+              : [{ wch: 5 }, { wch: 10 }, { wch: 10 }, { wch: 15 }, { wch: 10 }, { wch: 9 }, { wch: 12 }, ...checkedDates.map(() => ({ wch: 6.5 })), { wch: 6 }, { wch: 6 }, { wch: 10 }];
+            XLSX.utils.book_append_sheet(wb, wsSummary, `${year}년_출석부`);
 
             // Sheet 2: 월별 통계
             const monthHeaders = isChild
@@ -3299,7 +3372,7 @@
             ` : ''}
 
             <div class="flex items-center justify-between gap-2 pt-2">
-              ${existing
+              ${(existing && isAdmin())
                 ? `<button type="button" id="btnDeleteMember" class="tap-btn px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold border border-rose-200">삭제</button>`
                 : `<div></div>`
               }
