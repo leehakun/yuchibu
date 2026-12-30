@@ -156,6 +156,11 @@
 
       <div class="flex items-center gap-1.5 shrink-0">
         <span id="currentUserBadge" class="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-semibold"></span>
+        <button id="btnNotices" type="button" title="공지사항" class="hidden tap-btn relative items-center gap-1 px-2.5 py-1.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold">
+          <i data-lucide="megaphone" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">공지</span>
+          <span id="noticeUnreadBadge" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">0</span>
+        </button>
         <button id="btnAdminActivity" type="button" title="관리자 전용 활동 기록" class="hidden tap-btn items-center gap-1 px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold">
           <i data-lucide="activity" class="w-3.5 h-3.5"></i>
           <span class="hidden sm:inline">활동 기록</span>
@@ -265,7 +270,7 @@
     (function () {
       'use strict';
 
-      const APP_VERSION = 'v3.2';
+      const APP_VERSION = 'v3.3';
       const APP_UPDATED = '2026.12.28';
       const STORAGE_KEY = 'yuchibu_manager_data_v1';
       const SESSION_KEY = 'yuchibu_session_user_v1';
@@ -625,6 +630,7 @@
               createdAt: today
             }
           ],
+          notices: [],
           prayers: [
             {
               id: 'p_demo_1',
@@ -1074,15 +1080,379 @@
         });
       }
 
+      // 공지사항 (기간 노출 · 다시 보지 않기 · 관리자 전용 등록 · 열람자 확인)
+      const NOTICE_DISMISS_KEY = 'yuchibu_dismissed_notices_v1';
+      let _startupNoticeShown = false;
+
+      function _loadLocalDismissedNotices() {
+        try {
+          const raw = localStorage.getItem(NOTICE_DISMISS_KEY);
+          return raw ? JSON.parse(raw) : {};
+        } catch (_) {
+          return {};
+        }
+      }
+
+      function _saveLocalDismissedNotice(userId, noticeId) {
+        try {
+          const map = _loadLocalDismissedNotices();
+          if (!map[userId]) map[userId] = {};
+          map[userId][noticeId] = true;
+          localStorage.setItem(NOTICE_DISMISS_KEY, JSON.stringify(map));
+        } catch (_) {}
+      }
+
+      function isNoticeInPeriod(n, dateStr) {
+        if (!n) return false;
+        const today = dateStr || getTodayStr();
+        const s = (n.startDate || '').trim();
+        const e = (n.endDate || '').trim();
+        if (s && today < s) return false;
+        if (e && today > e) return false;
+        return true;
+      }
+
+      function getActiveNotices() {
+        const list = Array.isArray(state.data.notices) ? state.data.notices : [];
+        return list
+          .filter(n => isNoticeInPeriod(n))
+          .slice()
+          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      }
+
+      function isNoticeReadByCurrentUser(n) {
+        if (!state.currentUser || !n) return false;
+        return !!(n.readBy && n.readBy[state.currentUser.id]);
+      }
+
+      function isNoticeDismissedByCurrentUser(n) {
+        if (!state.currentUser || !n) return false;
+        const uid = state.currentUser.id;
+        if (n.dismissedBy && n.dismissedBy[uid]) return true;
+        const local = _loadLocalDismissedNotices();
+        return !!(local[uid] && local[uid][n.id]);
+      }
+
+      async function markNoticeRead(n) {
+        if (!state.currentUser || !isApproved(state.currentUser) || !n) return;
+        const uid = state.currentUser.id;
+        const entry = {
+          name: state.currentUser.name || '알 수 없음',
+          role: state.currentUser.role === 'admin' ? '관리자' : '교사',
+          at: new Date().toISOString()
+        };
+        if (!n.readBy) n.readBy = {};
+        if (!n.readBy[uid]) {
+          n.readBy[uid] = entry;
+          saveLocalData();
+          if (state.firebase.connected && state.firebase.db) {
+            try {
+              await state.firebase.db.collection('notices').doc(n.id).update({ [`readBy.${uid}`]: entry });
+            } catch (_) {
+              syncDoc('notices', n.id, n);
+            }
+          }
+          logActivity('view', '공지사항', n.title || '공지사항 열람', '', `notice:${n.id}`);
+          updateAuthUI();
+        }
+      }
+
+      async function dismissNoticeForCurrentUser(n) {
+        if (!state.currentUser || !n) return;
+        const uid = state.currentUser.id;
+        _saveLocalDismissedNotice(uid, n.id);
+        if (!n.dismissedBy) n.dismissedBy = {};
+        n.dismissedBy[uid] = true;
+        saveLocalData();
+        if (state.firebase.connected && state.firebase.db) {
+          try {
+            await state.firebase.db.collection('notices').doc(n.id).update({ [`dismissedBy.${uid}`]: true });
+          } catch (_) {
+            syncDoc('notices', n.id, n);
+          }
+        }
+      }
+
+      function maybeShowStartupNotices() {
+        if (_startupNoticeShown) return;
+        if (!state.currentUser || !isApproved(state.currentUser)) return;
+        const backdrop = document.getElementById('modalBackdrop');
+        if (backdrop && !backdrop.classList.contains('hidden')) return;
+        const toShow = getActiveNotices().filter(n => !isNoticeDismissedByCurrentUser(n));
+        if (toShow.length === 0) return;
+        _startupNoticeShown = true;
+        toShow.forEach(n => { markNoticeRead(n); });
+        openNoticePopupModal(toShow);
+      }
+
+      function openNoticePopupModal(noticesList) {
+        const html = `
+          <div class="space-y-3">
+            ${noticesList.map(n => `
+              <div class="p-4 rounded-2xl bg-amber-50/60 border border-amber-200/80 space-y-2">
+                <div class="flex items-start justify-between gap-2">
+                  <h3 class="text-sm font-extrabold text-slate-900">${escapeHtml(n.title || '공지사항')}</h3>
+                  <span class="shrink-0 text-[10px] font-semibold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                    ${n.startDate || n.endDate ? `${escapeHtml(n.startDate || '상시')} ~ ${escapeHtml(n.endDate || '상시')}` : '상시 공지'}
+                  </span>
+                </div>
+                <div class="text-[13px] text-slate-700 leading-relaxed whitespace-pre-wrap">${escapeHtml(n.content || '')}</div>
+                <div class="text-[11px] text-slate-400">작성: ${escapeHtml(n.authorName || '관리자')} · ${escapeHtml(n.createdAt || '')}</div>
+              </div>
+            `).join('')}
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <button type="button" id="btnDismissNotices" class="tap-btn px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-600">
+                다시 보지 않기
+              </button>
+              <button type="button" id="btnCloseNoticePopup" class="tap-btn px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
+                확인 (닫기)
+              </button>
+            </div>
+          </div>
+        `;
+        openModal('📢 공지사항', html);
+        document.getElementById('btnDismissNotices').addEventListener('click', async () => {
+          await Promise.all(noticesList.map(n => dismissNoticeForCurrentUser(n)));
+          showToast('이 공지사항은 다음 접속부터 자동으로 뜨지 않습니다.');
+          closeModal();
+        });
+        document.getElementById('btnCloseNoticePopup').addEventListener('click', closeModal);
+      }
+
+      function openNoticeReadersModal(notice) {
+        if (!isAdmin() || !notice) return;
+        const readMap = notice.readBy || {};
+        const readers = Object.entries(readMap)
+          .map(([id, info]) => ({ id, ...(info || {}) }))
+          .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+        const approvedAccounts = (state.data.accounts || []).filter(a => isApproved(a));
+        const unreadAccounts = approvedAccounts.filter(a => !readMap[a.id]);
+
+        const html = `
+          <div class="space-y-4">
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+              <div class="text-xs font-bold text-slate-900">${escapeHtml(notice.title || '')}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">열람 ${readers.length}명 · 미열람 ${unreadAccounts.length}명 (승인 계정 ${approvedAccounts.length}명 기준)</div>
+            </div>
+            <div>
+              <h4 class="text-xs font-bold text-emerald-700 mb-2">열람한 사람 (${readers.length}명)</h4>
+              ${readers.length === 0 ? `<p class="text-xs text-slate-400">아직 열람한 사람이 없습니다.</p>` : `
+                <div class="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden bg-white max-h-48 overflow-y-auto">
+                  ${readers.map(r => `
+                    <div class="flex items-center justify-between px-3 py-2 text-xs">
+                      <span><strong class="text-slate-800">${escapeHtml(r.name || '-')}</strong> <span class="text-[10px] text-slate-400">${escapeHtml(r.role || '')}</span></span>
+                      <span class="text-[11px] text-slate-500">${escapeHtml(formatDateTimeKo(r.at))}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              `}
+            </div>
+            <div>
+              <h4 class="text-xs font-bold text-slate-600 mb-2">아직 안 본 사람 (${unreadAccounts.length}명)</h4>
+              ${unreadAccounts.length === 0 ? `<p class="text-xs text-emerald-600 font-semibold">모든 승인된 선생님이 확인했습니다!</p>` : `
+                <div class="flex flex-wrap gap-1.5">
+                  ${unreadAccounts.map(a => `<span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">${escapeHtml(a.name || a.userId || '-')}</span>`).join('')}
+                </div>
+              `}
+            </div>
+            <div class="flex justify-end pt-1">
+              <button type="button" id="btnBackToNotices" class="tap-btn px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700">← 공지 목록으로</button>
+            </div>
+          </div>
+        `;
+        openModal('공지 열람 현황', html);
+        document.getElementById('btnBackToNotices').addEventListener('click', openNoticesModal);
+      }
+
+      function openNoticeFormModal(existing) {
+        if (!isAdmin()) return;
+        const today = getTodayStr();
+        const html = `
+          <form id="noticeForm" class="space-y-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">제목 *</label>
+              <input type="text" name="title" required value="${escapeHtml(existing?.title || '')}" placeholder="예: 여름성경학교 준비 모임 안내" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+            </div>
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">표시 시작일</label>
+                <input type="date" name="startDate" value="${escapeHtml(existing?.startDate || today)}" class="w-full h-10 px-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">표시 종료일</label>
+                <input type="date" name="endDate" value="${escapeHtml(existing?.endDate || '')}" class="w-full h-10 px-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30" />
+              </div>
+            </div>
+            <p class="text-[11px] text-slate-400">시작일~종료일 사이에 접속한 선생님께 자동으로 표시됩니다. (종료일을 비우면 계속 표시)</p>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">내용 *</label>
+              <textarea name="content" rows="5" required placeholder="선생님들께 안내할 내용을 입력해 주세요." class="w-full p-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">${escapeHtml(existing?.content || '')}</textarea>
+            </div>
+            <div class="flex items-center justify-between pt-1">
+              ${existing ? `<button type="button" id="btnDelNotice" class="tap-btn px-3.5 py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-xs font-bold">삭제</button>` : `<div></div>`}
+              <div class="flex gap-2">
+                <button type="button" id="btnCancelNoticeForm" class="tap-btn px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">취소</button>
+                <button type="submit" class="tap-btn px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">저장</button>
+              </div>
+            </div>
+          </form>
+        `;
+        openModal(existing ? '공지사항 수정' : '공지사항 등록', html);
+        document.getElementById('btnCancelNoticeForm').addEventListener('click', openNoticesModal);
+        const delBtn = document.getElementById('btnDelNotice');
+        if (delBtn && existing) {
+          delBtn.addEventListener('click', () => {
+            openConfirmModal('공지사항을 삭제할까요?', existing.title || '', () => {
+              state.data.notices = (state.data.notices || []).filter(x => x.id !== existing.id);
+              deleteRemoteDoc('notices', existing.id);
+              logActivity('delete', '공지사항', existing.title || '공지 삭제', '');
+              saveLocalData();
+              updateAuthUI();
+              showToast('공지사항이 삭제되었습니다.');
+              openNoticesModal();
+            });
+          });
+        }
+        document.getElementById('noticeForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const rec = {
+            id: existing ? existing.id : uid('n'),
+            title: String(fd.get('title') || '').trim(),
+            content: String(fd.get('content') || '').trim(),
+            startDate: String(fd.get('startDate') || '').trim(),
+            endDate: String(fd.get('endDate') || '').trim(),
+            createdAt: existing ? (existing.createdAt || today) : today,
+            authorId: existing ? (existing.authorId || '') : (state.currentUser?.id || ''),
+            authorName: existing ? (existing.authorName || '관리자') : (state.currentUser?.name || '관리자'),
+            readBy: existing ? (existing.readBy || {}) : {},
+            dismissedBy: existing ? (existing.dismissedBy || {}) : {}
+          };
+          if (!rec.title || !rec.content) return;
+          if (!Array.isArray(state.data.notices)) state.data.notices = [];
+          if (existing) {
+            const idx = state.data.notices.findIndex(x => x.id === existing.id);
+            if (idx >= 0) state.data.notices[idx] = rec;
+          } else {
+            state.data.notices.unshift(rec);
+          }
+          await syncDoc('notices', rec.id, rec);
+          logActivity(existing ? 'update' : 'create', '공지사항', rec.title, `${rec.startDate || '상시'}~${rec.endDate || '상시'}`);
+          saveLocalData();
+          updateAuthUI();
+          showToast(existing ? '공지사항이 수정되었습니다.' : '공지사항이 등록되었습니다.');
+          openNoticesModal();
+        });
+      }
+
+      function openNoticesModal() {
+        const all = (Array.isArray(state.data.notices) ? state.data.notices : [])
+          .slice()
+          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        const visibleList = isAdmin() ? all : all.filter(n => isNoticeInPeriod(n));
+        visibleList.forEach(n => { if (isNoticeInPeriod(n)) markNoticeRead(n); });
+
+        const html = `
+          <div class="space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs text-slate-500">${isAdmin() ? `전체 공지 ${all.length}건` : `진행 중인 공지 ${visibleList.length}건`}</span>
+              ${isAdmin() ? `
+                <button type="button" id="btnAddNotice" class="tap-btn inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i>공지 등록
+                </button>
+              ` : ''}
+            </div>
+            ${visibleList.length === 0 ? `
+              <div class="py-10 text-center text-sm text-slate-400 border border-dashed border-slate-200 rounded-2xl">
+                등록된 공지사항이 없습니다.
+              </div>
+            ` : `
+              <div class="space-y-2.5 max-h-[58vh] overflow-y-auto pr-0.5">
+                ${visibleList.map(n => {
+                  const active = isNoticeInPeriod(n);
+                  const readCnt = Object.keys(n.readBy || {}).length;
+                  const dismissed = isNoticeDismissedByCurrentUser(n);
+                  return `
+                    <div class="p-3.5 rounded-2xl border ${active ? 'border-amber-200 bg-amber-50/40' : 'border-slate-200 bg-slate-50/60'} space-y-2">
+                      <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
+                          <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="text-sm font-bold text-slate-900">${escapeHtml(n.title || '')}</span>
+                            ${active
+                              ? '<span class="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">노출 중</span>'
+                              : '<span class="px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-bold">기간 외</span>'}
+                          </div>
+                          <div class="text-[11px] text-slate-500 mt-0.5">
+                            기간: ${escapeHtml(n.startDate || '상시')} ~ ${escapeHtml(n.endDate || '상시')} · 작성: ${escapeHtml(n.authorName || '관리자')}
+                          </div>
+                        </div>
+                        ${isAdmin() ? `
+                          <button type="button" data-edit-notice="${n.id}" class="tap-btn p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-white shrink-0" aria-label="수정">
+                            <i data-lucide="pencil" class="w-4 h-4"></i>
+                          </button>
+                        ` : ''}
+                      </div>
+                      <div class="text-[13px] text-slate-700 leading-relaxed whitespace-pre-wrap">${escapeHtml(n.content || '')}</div>
+                      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        ${isAdmin() ? `
+                          <button type="button" data-notice-readers="${n.id}" class="tap-btn px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 text-indigo-700 text-[11px] font-bold">
+                            열람 ${readCnt}명 확인
+                          </button>
+                        ` : `<span></span>`}
+                        ${(active && !dismissed) ? `
+                          <button type="button" data-dismiss-one-notice="${n.id}" class="tap-btn px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-600 hover:bg-slate-50">
+                            다음부터 안 보기
+                          </button>
+                        ` : (dismissed ? `<span class="text-[11px] text-slate-400">자동 표시 숨김됨</span>` : '')}
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+            <div class="flex justify-end pt-1">
+              <button type="button" id="btnCloseNoticesModal" class="tap-btn px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50">닫기</button>
+            </div>
+          </div>
+        `;
+        openModal('공지사항', html);
+        const addBtn = document.getElementById('btnAddNotice');
+        if (addBtn) addBtn.addEventListener('click', () => openNoticeFormModal(null));
+        document.getElementById('btnCloseNoticesModal').addEventListener('click', closeModal);
+        document.querySelectorAll('[data-edit-notice]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const target = all.find(x => x.id === btn.dataset.editNotice);
+            if (target) openNoticeFormModal(target);
+          });
+        });
+        document.querySelectorAll('[data-notice-readers]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const target = all.find(x => x.id === btn.dataset.noticeReaders);
+            if (target) openNoticeReadersModal(target);
+          });
+        });
+        document.querySelectorAll('[data-dismiss-one-notice]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const target = all.find(x => x.id === btn.dataset.dismissOneNotice);
+            if (target) {
+              await dismissNoticeForCurrentUser(target);
+              showToast('다음 접속부터 자동으로 표시되지 않습니다.');
+              openNoticesModal();
+            }
+          });
+        });
+      }
+
       async function pullAllFromFirestore() {
         if (!state.firebase.connected || !state.firebase.db) return;
         const db = state.firebase.db;
-        const [cSnap, tSnap, wSnap, aSnap, pSnap, caSnap, taSnap, canSnap, tanSnap, cvSnap, uSnap, sDoc] = await Promise.all([
+        const [cSnap, tSnap, wSnap, aSnap, pSnap, nSnap, caSnap, taSnap, canSnap, tanSnap, cvSnap, uSnap, sDoc] = await Promise.all([
           db.collection('children').get(),
           db.collection('teachers').get(),
           db.collection('weeklyPlans').get(),
           db.collection('annualPlans').get(),
           db.collection('prayers').get(),
+          db.collection('notices').get(),
           db.collection('childAttendance').get(),
           db.collection('teacherAttendance').get(),
           db.collection('childAttendanceNotes').get(),
@@ -1097,6 +1467,7 @@
         const weeklyPlans = wSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const annualPlans = aSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const prayers = pSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const notices = nSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const accounts = uSnap.docs.length > 0 ? uSnap.docs.map(d => ({ id: d.id, ...d.data() })) : (state.data.accounts || defs.accounts);
         const appSettings = sDoc.exists ? sDoc.data() : (state.data.appSettings || defs.appSettings);
         const childAttendance = {};
@@ -1110,12 +1481,14 @@
         const teacherAttendanceNotes = {};
         tanSnap.docs.forEach(d => { teacherAttendanceNotes[d.id] = d.data() || {}; });
 
-        state.data = { children, teachers, weeklyPlans, annualPlans, prayers, childAttendance, teacherAttendance, childAttendanceNotes, teacherAttendanceNotes, childVisitors, accounts, appSettings };
+        state.data = { children, teachers, weeklyPlans, annualPlans, prayers, notices, childAttendance, teacherAttendance, childAttendanceNotes, teacherAttendanceNotes, childVisitors, accounts, appSettings };
         if (state.currentUser) {
           state.currentUser = state.data.accounts.find(a => a.id === state.currentUser.id) || state.currentUser;
         }
         saveLocalData();
         renderAll();
+        updateAuthUI();
+        maybeShowStartupNotices();
       }
 
       async function pushLocalToFirestore() {
@@ -1471,6 +1844,8 @@
         const badge = document.getElementById('currentUserBadge');
         const navBadge = document.getElementById('pendingNavBadge');
         const adminActBtn = document.getElementById('btnAdminActivity');
+        const noticesBtn = document.getElementById('btnNotices');
+        const noticeUnreadBadge = document.getElementById('noticeUnreadBadge');
 
         if (!state.currentUser) {
           gate.classList.remove('hidden');
@@ -1478,12 +1853,16 @@
           badge.classList.add('hidden');
           if (navBadge) navBadge.classList.add('hidden');
           if (adminActBtn) { adminActBtn.classList.add('hidden'); adminActBtn.classList.remove('flex'); }
+          if (noticesBtn) { noticesBtn.classList.add('hidden'); noticesBtn.classList.remove('flex'); }
+          if (noticeUnreadBadge) noticeUnreadBadge.classList.add('hidden');
         } else if (!isApproved(state.currentUser)) {
           gate.classList.add('hidden');
           pendingGate.classList.remove('hidden');
           badge.classList.add('hidden');
           if (navBadge) navBadge.classList.add('hidden');
           if (adminActBtn) { adminActBtn.classList.add('hidden'); adminActBtn.classList.remove('flex'); }
+          if (noticesBtn) { noticesBtn.classList.add('hidden'); noticesBtn.classList.remove('flex'); }
+          if (noticeUnreadBadge) noticeUnreadBadge.classList.add('hidden');
           if (pendingText) {
             pendingText.innerHTML = `<strong>${escapeHtml(state.currentUser.name)}</strong> (${escapeHtml(state.currentUser.userId || '')}) 님의<br/>가입 신청이 접수되었습니다. 관리자 승인 후 바로 이용하실 수 있습니다.`;
           }
@@ -1511,6 +1890,19 @@
             } else {
               adminActBtn.classList.add('hidden');
               adminActBtn.classList.remove('flex');
+            }
+          }
+          if (noticesBtn) {
+            noticesBtn.classList.remove('hidden');
+            noticesBtn.classList.add('flex');
+          }
+          if (noticeUnreadBadge) {
+            const unreadCnt = getActiveNotices().filter(n => !isNoticeReadByCurrentUser(n)).length;
+            if (unreadCnt > 0) {
+              noticeUnreadBadge.textContent = String(unreadCnt);
+              noticeUnreadBadge.classList.remove('hidden');
+            } else {
+              noticeUnreadBadge.classList.add('hidden');
             }
           }
         }
@@ -4885,6 +5277,7 @@
         renderAll();
         logActivity('login', '접속', '로그인', '로컬 로그인');
         showToast(`${acc.name}님 환영합니다!`);
+        maybeShowStartupNotices();
       });
 
       const isAdminSignupCheck = document.getElementById('isAdminSignupCheck');
@@ -5027,6 +5420,8 @@
         showToast('아직 관리자 승인 대기 중입니다.');
       });
 
+      const btnNoticesEl = document.getElementById('btnNotices');
+      if (btnNoticesEl) btnNoticesEl.addEventListener('click', openNoticesModal);
       const btnAdminAct = document.getElementById('btnAdminActivity');
       if (btnAdminAct) btnAdminAct.addEventListener('click', () => openAdminActivityModal('all', 'all', 'all', false));
       document.getElementById('btnOpenSettings').addEventListener('click', openSettingsModal);
