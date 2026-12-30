@@ -2030,6 +2030,11 @@
                 <button type="button" id="${type}-go-sunday-btn" class="tap-btn shrink-0 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-800 font-bold">주일로</button>
               </div>
             ` : ''}
+            ${dateStr < getLatestSundayStr() ? `
+              <div class="mt-2 px-3 py-1.5 rounded-xl bg-indigo-50/80 border border-indigo-200/70 flex items-center justify-between gap-2 text-[11px] text-indigo-800">
+                <span><strong>이전 주 기록</strong>을 보고 있습니다 · 변경 시 확인창이 뜹니다.</span>
+              </div>
+            ` : ''}
           </div>
 
           <!-- 요약 통계 (전체 / 출석 / 결석) -->
@@ -2161,16 +2166,28 @@
         });
         container.querySelector(`#${type}-date-input`).addEventListener('change', (e) => setDate(e.target.value));
 
+        const isPastWeek = dateStr < getLatestSundayStr();
+        const confirmIfPastWeek = (title, desc, fn) => {
+          if (!isPastWeek) { fn(); return; }
+          openConfirmModal(title, desc, fn);
+        };
+
         container.querySelector(`#${type}-mark-all`).addEventListener('click', () => {
           if (filtered.length === 0) return;
-          const store = isChild ? state.data.childAttendance : state.data.teacherAttendance;
-          if (!store[dateStr]) store[dateStr] = {};
-          filtered.forEach(p => { store[dateStr][p.id] = 'present'; });
-          saveLocalData();
-          syncDoc(isChild ? 'childAttendance' : 'teacherAttendance', dateStr, store[dateStr]);
-          renderAttendanceSection(type);
-          if (window.lucide) window.lucide.createIcons();
-          showToast(`${filtered.length}명 전체 출석 처리되었습니다.`);
+          confirmIfPastWeek(
+            '이전 주 기록을 전체 출석으로 변경할까요?',
+            `${formatDateKo(dateStr)} 기준 ${filtered.length}명이 모두 출석으로 변경됩니다. 정말 변경하시겠습니까?`,
+            () => {
+              const store = isChild ? state.data.childAttendance : state.data.teacherAttendance;
+              if (!store[dateStr]) store[dateStr] = {};
+              filtered.forEach(p => { store[dateStr][p.id] = 'present'; });
+              saveLocalData();
+              syncDoc(isChild ? 'childAttendance' : 'teacherAttendance', dateStr, store[dateStr]);
+              renderAttendanceSection(type);
+              if (window.lucide) window.lucide.createIcons();
+              showToast(`${filtered.length}명 전체 출석 처리되었습니다.`);
+            }
+          );
         });
 
         container.querySelector(`#${type}-group-sms`).addEventListener('click', () => {
@@ -2179,14 +2196,20 @@
 
         container.querySelector(`#${type}-mark-all-absent`).addEventListener('click', () => {
           if (filtered.length === 0) return;
-          const store = isChild ? state.data.childAttendance : state.data.teacherAttendance;
-          if (!store[dateStr]) store[dateStr] = {};
-          filtered.forEach(p => { store[dateStr][p.id] = 'absent'; });
-          saveLocalData();
-          syncDoc(isChild ? 'childAttendance' : 'teacherAttendance', dateStr, store[dateStr]);
-          renderAttendanceSection(type);
-          if (window.lucide) window.lucide.createIcons();
-          showToast(`${filtered.length}명 전체 결석 처리되었습니다.`);
+          confirmIfPastWeek(
+            '이전 주 기록을 전체 결석으로 변경할까요?',
+            `${formatDateKo(dateStr)} 기준 ${filtered.length}명이 모두 결석으로 변경됩니다. 정말 변경하시겠습니까?`,
+            () => {
+              const store = isChild ? state.data.childAttendance : state.data.teacherAttendance;
+              if (!store[dateStr]) store[dateStr] = {};
+              filtered.forEach(p => { store[dateStr][p.id] = 'absent'; });
+              saveLocalData();
+              syncDoc(isChild ? 'childAttendance' : 'teacherAttendance', dateStr, store[dateStr]);
+              renderAttendanceSection(type);
+              if (window.lucide) window.lucide.createIcons();
+              showToast(`${filtered.length}명 전체 결석 처리되었습니다.`);
+            }
+          );
         });
 
         container.querySelector(`#${type}-reset-all`).addEventListener('click', () => {
@@ -2202,8 +2225,8 @@
             ? (state.childGroupFilter && state.childGroupFilter !== '전체' ? `${state.childGroupFilter} 목장` : '전체')
             : '전체';
           openConfirmModal(
-            `${scopeLabel} 출석 기록을 초기화할까요?`,
-            `${formatDateKo(dateStr)} 기준 ${checkedCount}명의 출석·결석 체크가 모두 미체크 상태로 되돌아갑니다.`,
+            isPastWeek ? `이전 주 ${scopeLabel} 출석 기록을 초기화할까요?` : `${scopeLabel} 출석 기록을 초기화할까요?`,
+            `${isPastWeek ? '[이전 주 기록] ' : ''}${formatDateKo(dateStr)} 기준 ${checkedCount}명의 출석·결석 체크가 모두 미체크 상태로 되돌아갑니다. 정말 변경하시겠습니까?`,
             () => {
               if (!store[dateStr]) store[dateStr] = {};
               filtered.forEach(p => { delete store[dateStr][p.id]; });
@@ -2264,16 +2287,23 @@
           addVisitorBtn.addEventListener('click', () => openAddVisitorModal(dateStr));
         }
         container.querySelectorAll('[data-del-visitor]').forEach(btn => {
-          btn.addEventListener('click', async () => {
+          btn.addEventListener('click', () => {
             const vid = btn.dataset.delVisitor;
-            if (!state.data.childVisitors) state.data.childVisitors = {};
-            const nextList = (state.data.childVisitors[dateStr] || []).filter(v => v.id !== vid);
-            state.data.childVisitors[dateStr] = nextList;
-            saveLocalData();
-            await syncDoc('childVisitors', dateStr, { items: nextList });
-            renderAttendanceSection('child');
-            if (window.lucide) window.lucide.createIcons();
-            showToast('방문 기록이 삭제되었습니다.');
+            const vTarget = (state.data.childVisitors && state.data.childVisitors[dateStr] || []).find(v => v.id === vid);
+            confirmIfPastWeek(
+              '이전 주 방문 기록을 삭제할까요?',
+              `${formatDateKo(dateStr)}의 ${vTarget ? vTarget.name : '방문자'} 기록을 정말 삭제하시겠습니까?`,
+              async () => {
+                if (!state.data.childVisitors) state.data.childVisitors = {};
+                const nextList = (state.data.childVisitors[dateStr] || []).filter(v => v.id !== vid);
+                state.data.childVisitors[dateStr] = nextList;
+                saveLocalData();
+                await syncDoc('childVisitors', dateStr, { items: nextList });
+                renderAttendanceSection('child');
+                if (window.lucide) window.lucide.createIcons();
+                showToast('방문 기록이 삭제되었습니다.');
+              }
+            );
           });
         });
 
@@ -2282,12 +2312,24 @@
             const id = btn.dataset.attId;
             const val = btn.dataset.attVal;
             const store = isChild ? state.data.childAttendance : state.data.teacherAttendance;
-            if (!store[dateStr]) store[dateStr] = {};
-            store[dateStr][id] = val;
-            saveLocalData();
-            syncDoc(isChild ? 'childAttendance' : 'teacherAttendance', dateStr, store[dateStr]);
-            renderAttendanceSection(type);
-            if (window.lucide) window.lucide.createIcons();
+            const prevVal = (store[dateStr] && store[dateStr][id]) || '';
+            if (prevVal === val) return;
+            const targetPerson = list.find(p => p.id === id);
+            const pName = targetPerson ? targetPerson.name : '선택 인원';
+            const nextLabel = val === 'present' ? '출석' : '결석';
+            const prevLabel = prevVal === 'present' ? '출석' : (prevVal === 'absent' ? '결석' : '미체크');
+            confirmIfPastWeek(
+              '이전 주 출석 기록을 변경할까요?',
+              `${formatDateKo(dateStr)} · ${pName} (${prevLabel} → ${nextLabel}) 정말 변경하시겠습니까?`,
+              () => {
+                if (!store[dateStr]) store[dateStr] = {};
+                store[dateStr][id] = val;
+                saveLocalData();
+                syncDoc(isChild ? 'childAttendance' : 'teacherAttendance', dateStr, store[dateStr]);
+                renderAttendanceSection(type);
+                if (window.lucide) window.lucide.createIcons();
+              }
+            );
           });
         });
       }
@@ -4816,13 +4858,20 @@
             <p class="text-sm text-slate-600">${escapeHtml(desc)}</p>
             <div class="flex justify-end gap-2">
               <button type="button" id="confirmCancel" class="tap-btn px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">취소</button>
-              <button type="button" id="confirmOk" class="tap-btn px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">삭제 확인</button>
+              <button type="button" id="confirmOk" class="tap-btn px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">확인</button>
             </div>
           </div>
         `;
         openModal(title, html);
         document.getElementById('confirmCancel').addEventListener('click', closeModal);
-        document.getElementById('confirmOk').addEventListener('click', onConfirm);
+        document.getElementById('confirmOk').addEventListener('click', () => {
+          if (typeof onConfirm === 'function') onConfirm();
+          const bd = document.getElementById('modalBackdrop');
+          const titleEl = document.getElementById('modalTitle');
+          if (bd && !bd.classList.contains('hidden') && titleEl && titleEl.textContent === title) {
+            closeModal();
+          }
+        });
       }
 
       // Firebase 설정 & 백업 모달
