@@ -1461,10 +1461,19 @@
                             기간: ${escapeHtml(n.startDate || '상시')} ~ ${escapeHtml(n.endDate || '상시')} · 작성: ${escapeHtml(n.authorName || '관리자')}
                           </div>
                         </div>
-                        ${isAdmin() ? `
-                          <button type="button" data-edit-notice="${n.id}" class="tap-btn p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-white shrink-0" aria-label="수정">
-                            <i data-lucide="pencil" class="w-4 h-4"></i>
-                          </button>
+                        ${(isAdmin() || canDeleteNotice(n)) ? `
+                          <div class="flex items-center gap-0.5 shrink-0">
+                            ${isAdmin() ? `
+                              <button type="button" data-edit-notice="${n.id}" class="tap-btn p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-white" aria-label="수정">
+                                <i data-lucide="pencil" class="w-4 h-4"></i>
+                              </button>
+                            ` : ''}
+                            ${canDeleteNotice(n) ? `
+                              <button type="button" data-del-notice="${n.id}" class="tap-btn p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50" aria-label="삭제">
+                                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                              </button>
+                            ` : ''}
+                          </div>
                         ` : ''}
                       </div>
                       <div class="text-[13px] text-slate-700 leading-relaxed whitespace-pre-wrap">${escapeHtml(n.content || '')}</div>
@@ -1498,6 +1507,26 @@
           btn.addEventListener('click', () => {
             const target = all.find(x => x.id === btn.dataset.editNotice);
             if (target) openNoticeFormModal(target);
+          });
+        });
+        document.querySelectorAll('[data-del-notice]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const target = all.find(x => x.id === btn.dataset.delNotice);
+            if (!target || !canDeleteNotice(target)) return;
+            openConfirmModal('공지사항 삭제', `"${target.title || '공지사항'}"을(를) 삭제할까요?`, async () => {
+              state.data.notices = (state.data.notices || []).filter(x => x.id !== target.id);
+              const linkedPosts = (state.data.boardPosts || []).filter(p => p && p.noticeId === target.id);
+              linkedPosts.forEach(p => { p.noticeId = ''; });
+              saveLocalData();
+              updateAuthUI();
+              await Promise.all([
+                deleteRemoteDoc('notices', target.id),
+                ...linkedPosts.map(p => syncDoc('boardPosts', p.id, p))
+              ]);
+              logActivity('delete', '공지사항', target.title || '공지 삭제', '');
+              showToast('공지사항이 삭제되었습니다.');
+              openNoticesModal();
+            });
           });
         });
         document.querySelectorAll('[data-notice-readers]').forEach(btn => {
@@ -6276,12 +6305,47 @@
         return Boolean(item.authorId && state.currentUser.id && item.authorId === state.currentUser.id);
       }
 
+      function canDeleteNotice(notice) {
+        if (isAdmin()) return true;
+        if (!notice || !state.currentUser || !state.currentUser.id) return false;
+        const myId = state.currentUser.id;
+        if (notice.sourceAuthorId && notice.sourceAuthorId === myId) return true;
+        const linkedPost = (state.data.boardPosts || []).find(p => p && p.noticeId === notice.id);
+        if (linkedPost && linkedPost.authorId === myId) return true;
+        return false;
+      }
+
+      function remapPollVotes(oldOpts, newOpts, oldVotes) {
+        const result = {};
+        if (!oldVotes || typeof oldVotes !== 'object') return result;
+        const oldArr = Array.isArray(oldOpts) ? oldOpts.map(o => String(o || '').trim()) : [];
+        const newIndexMap = new Map();
+        (Array.isArray(newOpts) ? newOpts : []).forEach((o, i) => {
+          newIndexMap.set(String(o || '').trim(), i);
+        });
+        Object.entries(oldVotes).forEach(([uidKey, v]) => {
+          if (!v || !Array.isArray(v.options)) return;
+          const mapped = [];
+          v.options.forEach(oldIdx => {
+            const label = oldArr[oldIdx];
+            if (label !== undefined && newIndexMap.has(label)) {
+              const ni = newIndexMap.get(label);
+              if (!mapped.includes(ni)) mapped.push(ni);
+            }
+          });
+          if (mapped.length > 0) {
+            result[uidKey] = Object.assign({}, v, { options: mapped });
+          }
+        });
+        return result;
+      }
+
       async function createNoticeFromPoll(post) {
         if (!requireAdmin()) return false;
         const poll = post && post.poll;
         if (!poll) return false;
         if (!Array.isArray(state.data.notices)) state.data.notices = [];
-        const optLines = (poll.options || []).map((o, i) => `${i + 1}. ${o}`).join('\n');
+        const optLines = (poll.options || []).map((o, i) => `${i + 1}. ${formatPollOptLabel(o, poll)}`).join('\n');
         const modeTxt = poll.multiple ? '다중 선택' : '단일 선택';
         const rec = {
           id: uid('n'),
@@ -6292,6 +6356,9 @@
           createdAt: getTodayStr(),
           authorId: state.currentUser?.id || '',
           authorName: state.currentUser?.name || '관리자',
+          sourcePostId: post.id || '',
+          sourceAuthorId: post.authorId || '',
+          sourceAuthorName: post.authorName || '',
           readBy: {},
           dismissedBy: {}
         };
@@ -6538,15 +6605,26 @@
           bulkDelBtn.addEventListener('click', () => {
             const ids = (state.boardSelectedIds || []).slice();
             if (ids.length === 0) return;
-            openConfirmModal('선택한 글 삭제', `선택한 ${ids.length}개의 게시글을 삭제할까요? 삭제 후에는 되돌릴 수 없습니다.`, async () => {
+            openConfirmModal('선택한 글 삭제', `선택한 ${ids.length}개의 게시글을 삭제할까요? 연결된 공지사항도 함께 삭제됩니다.`, async () => {
               const delSet = new Set(ids);
+              const linkedNoticeIds = (state.data.boardPosts || [])
+                .filter(x => delSet.has(x.id) && x.noticeId)
+                .map(x => x.noticeId);
+              const noticeDelSet = new Set(linkedNoticeIds);
               state.data.boardPosts = (state.data.boardPosts || []).filter(x => !delSet.has(x.id));
+              if (noticeDelSet.size > 0 && Array.isArray(state.data.notices)) {
+                state.data.notices = state.data.notices.filter(n => !noticeDelSet.has(n.id));
+              }
               state.boardSelectedIds = [];
               state.boardSelectMode = false;
               saveLocalData();
+              if (noticeDelSet.size > 0) updateAuthUI();
               renderBoard();
               if (window.lucide) window.lucide.createIcons();
-              await Promise.all(ids.map(id => deleteRemoteDoc('boardPosts', id)));
+              await Promise.all([
+                ...ids.map(id => deleteRemoteDoc('boardPosts', id)),
+                ...Array.from(noticeDelSet).map(nid => deleteRemoteDoc('notices', nid))
+              ]);
               logActivity('delete', '자유게시판', '일괄 삭제', `${ids.length}건 삭제`);
               showToast(`${ids.length}개의 글이 삭제되었습니다.`);
             });
@@ -6806,6 +6884,9 @@
               return;
             }
             const multiple = fd.get('pMultiple') === 'multi';
+            const nextVotes = (existing && existing.poll && existing.poll.votes)
+              ? remapPollVotes(existing.poll.options, cleanOpts, existing.poll.votes)
+              : {};
             pollObj = {
               options: cleanOpts,
               inputType: pollInputType,
@@ -6813,7 +6894,7 @@
               endDate,
               multiple,
               allowAddOptions: fd.get('pAllowAdd') === 'on',
-              votes: (existing && existing.poll && existing.poll.votes) ? existing.poll.votes : {}
+              votes: nextVotes
             };
           }
 
@@ -6910,13 +6991,14 @@
           const canVote = st.key === 'active';
           const countdownTxt = getPollCountdownText(poll);
           const datePollFlag = isDatePoll(poll);
-          const firstOptDate = datePollFlag ? new Date(poll.options[0] + 'T00:00:00') : new Date();
+          const rawFirstDate = datePollFlag ? new Date(String(poll.options[0] || '').trim() + 'T00:00:00') : new Date();
+          const firstOptDate = isNaN(rawFirstDate.getTime()) ? new Date() : rawFirstDate;
           const curMode = viewOpts?.mode || (datePollFlag ? 'calendar' : 'list');
           const calYear = viewOpts?.calYear || firstOptDate.getFullYear();
           const calMonth = (viewOpts?.calMonth !== undefined) ? viewOpts.calMonth : firstOptDate.getMonth();
           const draftSel = Array.isArray(viewOpts?.draftSel) ? viewOpts.draftSel.slice() : myVote.slice();
           const dateToIdx = new Map();
-          if (datePollFlag) poll.options.forEach((o, i) => dateToIdx.set(o, i));
+          if (datePollFlag) poll.options.forEach((o, i) => dateToIdx.set(String(o || '').trim(), i));
 
           const buildCalendarGridHtml = () => {
             const firstDay = new Date(calYear, calMonth, 1).getDay();
@@ -7148,7 +7230,8 @@
         if (isPoll) {
           const poll = post.poll;
           const datePollFlag = isDatePoll(poll);
-          const firstOptDate = datePollFlag ? new Date(poll.options[0] + 'T00:00:00') : new Date();
+          const rawFirstDate = datePollFlag ? new Date(String(poll.options[0] || '').trim() + 'T00:00:00') : new Date();
+          const firstOptDate = isNaN(rawFirstDate.getTime()) ? new Date() : rawFirstDate;
           const curMode = viewOpts?.mode || (datePollFlag ? 'calendar' : 'list');
           const calYear = viewOpts?.calYear || firstOptDate.getFullYear();
           const calMonth = (viewOpts?.calMonth !== undefined) ? viewOpts.calMonth : firstOptDate.getMonth();
@@ -7196,9 +7279,10 @@
 
           const voteForm = document.getElementById('pollVoteForm');
           if (voteForm) {
+            let isSubmittingVote = false;
             voteForm.addEventListener('submit', async (e) => {
               e.preventDefault();
-              if (!myUid) return;
+              if (!myUid || isSubmittingVote) return;
               const listInputs = voteForm.querySelectorAll('input[name="pollOpt"]');
               const checked = listInputs.length > 0
                 ? Array.from(voteForm.querySelectorAll('input[name="pollOpt"]:checked')).map(el => Number(el.value))
@@ -7207,54 +7291,85 @@
                 showToast('항목을 하나 이상 선택해 주세요.');
                 return;
               }
-              if (!post.poll.votes || typeof post.poll.votes !== 'object') post.poll.votes = {};
-              post.poll.votes[myUid] = { name: myName, options: checked, votedAt: new Date().toISOString() };
+              const vBtn = voteForm.querySelector('button[type="submit"]');
+              isSubmittingVote = true;
+              if (vBtn) { vBtn.disabled = true; vBtn.textContent = '반영 중...'; vBtn.classList.add('opacity-60'); }
+              try {
+                if (!post.poll.votes || typeof post.poll.votes !== 'object') post.poll.votes = {};
+                post.poll.votes[myUid] = { name: myName, options: checked, votedAt: new Date().toISOString() };
+                saveLocalData();
+                await syncDoc('boardPosts', post.id, post);
+                renderBoard();
+                openBoardDetailModal(post.id, { mode: curMode, calYear, calMonth });
+                logActivity('update', '자유게시판', '투표 참여', post.title);
+                showToast('투표가 반영되었습니다!');
+              } finally {
+                isSubmittingVote = false;
+              }
+            });
+          }
+
+          const addOptForm = document.getElementById('pollAddOptionForm');
+          if (addOptForm) {
+            let isAddingOpt = false;
+            addOptForm.addEventListener('submit', async (e) => {
+              e.preventDefault();
+              if (isAddingOpt) return;
+              const inp = addOptForm.querySelector('input[name="newPollOpt"]');
+              const newVal = String(inp?.value || '').trim();
+              if (!newVal) return;
+              if (datePollFlag && !isDateStr(newVal)) {
+                showToast('올바른 날짜를 선택해 주세요.');
+                return;
+              }
+              if (post.poll.options.some(o => String(o || '').trim().toLowerCase() === newVal.toLowerCase())) {
+                showToast('이미 같은 항목이 있습니다.');
+                return;
+              }
+              if (post.poll.options.length >= 15) {
+                showToast('항목은 최대 15개까지 추가할 수 있습니다.');
+                return;
+              }
+              const aBtn = addOptForm.querySelector('button[type="submit"]');
+              isAddingOpt = true;
+              if (aBtn) { aBtn.disabled = true; aBtn.classList.add('opacity-60'); }
+              try {
+                const oldOpts = post.poll.options.slice();
+                let nextOpts = oldOpts.concat([newVal]);
+                if (datePollFlag) {
+                  nextOpts = Array.from(new Set(nextOpts.map(s => String(s || '').trim()).filter(isDateStr))).sort();
+                  post.poll.votes = remapPollVotes(oldOpts, nextOpts, post.poll.votes);
+                }
+                post.poll.options = nextOpts;
+                saveLocalData();
+                await syncDoc('boardPosts', post.id, post);
+                renderBoard();
+                const targetD = (datePollFlag && isDateStr(newVal)) ? new Date(newVal + 'T00:00:00') : null;
+                openBoardDetailModal(post.id, {
+                  mode: curMode,
+                  calYear: targetD && !isNaN(targetD.getTime()) ? targetD.getFullYear() : calYear,
+                  calMonth: targetD && !isNaN(targetD.getTime()) ? targetD.getMonth() : calMonth
+                });
+                logActivity('update', '자유게시판', '투표 항목 추가', `${post.title} → ${newVal}`);
+                showToast('새 항목이 추가되었습니다!');
+              } finally {
+                isAddingOpt = false;
+              }
+            });
+          }
+
+          const cancelVoteBtn = document.getElementById('btnCancelMyVote');
+          if (cancelVoteBtn) {
+            cancelVoteBtn.addEventListener('click', async () => {
+              if (!myUid || !post.poll.votes) return;
+              delete post.poll.votes[myUid];
               saveLocalData();
               await syncDoc('boardPosts', post.id, post);
               renderBoard();
               openBoardDetailModal(post.id, { mode: curMode, calYear, calMonth });
-              logActivity('update', '자유게시판', '투표 참여', post.title);
-              showToast('투표가 반영되었습니다!');
+              showToast('내 투표가 취소되었습니다.');
             });
           }
-        }
-
-        const addOptForm = document.getElementById('pollAddOptionForm');
-        if (addOptForm) {
-          addOptForm.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            const inp = addOptForm.querySelector('input[name="newPollOpt"]');
-            const newVal = String(inp?.value || '').trim();
-            if (!newVal) return;
-            if (post.poll.options.some(o => String(o || '').trim().toLowerCase() === newVal.toLowerCase())) {
-              showToast('이미 같은 항목이 있습니다.');
-              return;
-            }
-            if (post.poll.options.length >= 15) {
-              showToast('항목은 최대 15개까지 추가할 수 있습니다.');
-              return;
-            }
-            post.poll.options.push(newVal);
-            saveLocalData();
-            await syncDoc('boardPosts', post.id, post);
-            renderBoard();
-            openBoardDetailModal(post.id);
-            logActivity('update', '자유게시판', '투표 항목 추가', `${post.title} → ${newVal}`);
-            showToast('새 항목이 추가되었습니다!');
-          });
-        }
-
-        const cancelVoteBtn = document.getElementById('btnCancelMyVote');
-        if (cancelVoteBtn) {
-          cancelVoteBtn.addEventListener('click', async () => {
-            if (!myUid || !post.poll.votes) return;
-            delete post.poll.votes[myUid];
-            saveLocalData();
-            await syncDoc('boardPosts', post.id, post);
-            renderBoard();
-            openBoardDetailModal(post.id);
-            showToast('내 투표가 취소되었습니다.');
-          });
         }
 
         const promoteBtn = document.getElementById('btnPromotePollNotice');
@@ -7281,10 +7396,16 @@
 
         const delBtn = document.getElementById('btnDeleteBoardPost');
         if (delBtn) delBtn.addEventListener('click', () => {
-          openConfirmModal(isPoll ? '투표 삭제' : '게시글 삭제', '이 글과 댓글을 삭제하시겠습니까?', async () => {
+          openConfirmModal(isPoll ? '투표 삭제' : '게시글 삭제', post.noticeId ? '이 글과 댓글, 연결된 공지사항을 함께 삭제하시겠습니까?' : '이 글과 댓글을 삭제하시겠습니까?', async () => {
+            const linkedNoticeId = post.noticeId || '';
             state.data.boardPosts = (state.data.boardPosts || []).filter(x => x.id !== post.id);
+            if (linkedNoticeId && Array.isArray(state.data.notices)) {
+              state.data.notices = state.data.notices.filter(n => n.id !== linkedNoticeId);
+            }
             saveLocalData();
+            if (linkedNoticeId) updateAuthUI();
             await deleteRemoteDoc('boardPosts', post.id);
+            if (linkedNoticeId) await deleteRemoteDoc('notices', linkedNoticeId);
             renderBoard();
             if (window.lucide) window.lucide.createIcons();
             logActivity('delete', '자유게시판', isPoll ? '투표 삭제' : '게시글 삭제', post.isAnonymous ? '(익명)' : post.title);
