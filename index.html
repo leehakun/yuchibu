@@ -6335,6 +6335,17 @@
         const activeCat = state.boardFilterCategory || '전체';
         const q = (state.boardSearch || '').trim().toLowerCase();
         const myUid = state.currentUser ? state.currentUser.id : '';
+        const adminCanSelect = isAdmin() && posts.length > 0;
+        if (!adminCanSelect) {
+          state.boardSelectMode = false;
+          state.boardSelectedIds = [];
+        }
+        const selectMode = Boolean(adminCanSelect && state.boardSelectMode);
+        const validIds = new Set(posts.map(p => p.id));
+        state.boardSelectedIds = Array.isArray(state.boardSelectedIds)
+          ? state.boardSelectedIds.filter(id => validIds.has(id))
+          : [];
+        const selectedSet = new Set(state.boardSelectedIds);
 
         const counts = { '전체': posts.length, '투표': 0, '자유': 0, '건의': 0, '나눔': 0 };
         posts.forEach(p => {
@@ -6356,14 +6367,22 @@
               <p class="text-[11px] text-slate-500 mt-0.5">의견·건의·나눔 및 투표로 함께 결정해요</p>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
-              <button type="button" id="btnAddBoardPoll" class="tap-btn inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm">
-                <i data-lucide="bar-chart-2" class="w-4 h-4"></i>
-                <span>투표</span>
-              </button>
-              <button type="button" id="btnAddBoardPost" class="tap-btn inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
-                <i data-lucide="pen-line" class="w-4 h-4"></i>
-                <span>글쓰기</span>
-              </button>
+              ${adminCanSelect ? `
+                <button type="button" id="btnToggleBoardSelect" class="tap-btn inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-xs font-bold shadow-sm ${selectMode ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}">
+                  <i data-lucide="${selectMode ? 'x' : 'check-square'}" class="w-4 h-4"></i>
+                  <span>${selectMode ? '취소' : '선택'}</span>
+                </button>
+              ` : ''}
+              ${selectMode ? '' : `
+                <button type="button" id="btnAddBoardPoll" class="tap-btn inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm">
+                  <i data-lucide="bar-chart-2" class="w-4 h-4"></i>
+                  <span>투표</span>
+                </button>
+                <button type="button" id="btnAddBoardPost" class="tap-btn inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
+                  <i data-lucide="pen-line" class="w-4 h-4"></i>
+                  <span>글쓰기</span>
+                </button>
+              `}
             </div>
           </div>
 
@@ -6381,6 +6400,21 @@
               <i data-lucide="x" class="w-4 h-4"></i>
             </button>
           </div>
+
+          ${selectMode ? `
+            <div id="boardBulkBar" class="mb-3 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200/80 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <button type="button" id="btnBoardSelectAll" class="tap-btn px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 text-xs font-bold text-slate-700 hover:bg-rose-100/50 shrink-0">
+                  전체 선택
+                </button>
+                <span id="boardSelectedCount" class="text-xs font-bold text-rose-700 truncate">${selectedSet.size}개 선택됨</span>
+              </div>
+              <button type="button" id="btnBoardBulkDelete" ${selectedSet.size === 0 ? 'disabled' : ''} class="tap-btn inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed shrink-0">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                <span>선택 삭제</span>
+              </button>
+            </div>
+          ` : ''}
 
           ${posts.length === 0 ? `
             <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center">
@@ -6425,10 +6459,16 @@
                   `;
                 }
 
+                const isSel = selectMode && selectedSet.has(p.id);
                 return `
-                  <article data-board-id="${escapeHtml(p.id)}" data-board-cat="${escapeHtml(c)}" data-board-hay="${escapeHtml(hay)}" class="${isHidden ? 'hidden ' : ''}bg-white rounded-2xl border ${isPoll ? 'border-indigo-200/80' : 'border-slate-200/80'} p-3.5 shadow-sm hover:border-emerald-300 transition cursor-pointer">
+                  <article data-board-id="${escapeHtml(p.id)}" data-board-cat="${escapeHtml(c)}" data-board-hay="${escapeHtml(hay)}" class="${isHidden ? 'hidden ' : ''}${isSel ? 'bg-rose-50/40 border-rose-400 ring-1 ring-rose-300' : (isPoll ? 'bg-white border-indigo-200/80 hover:border-emerald-300' : 'bg-white border-slate-200/80 hover:border-emerald-300')} rounded-2xl border p-3.5 shadow-sm transition cursor-pointer">
                     <div class="flex items-start justify-between gap-2 mb-1">
                       <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                        ${selectMode ? `
+                          <span class="inline-flex items-center justify-center w-5 h-5 rounded-md border shrink-0 transition ${isSel ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-slate-300 text-transparent'}">
+                            <i data-lucide="check" class="w-3.5 h-3.5"></i>
+                          </span>
+                        ` : ''}
                         <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${getBoardCatBadge(c)}">${escapeHtml(c)}</span>
                         ${p.noticeId ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200/70">공지</span>` : ''}
                         <h3 class="text-sm font-bold text-slate-900 truncate">${escapeHtml(p.title || '(제목 없음)')}</h3>
@@ -6461,8 +6501,57 @@
           `}
         `;
 
-        container.querySelector('#btnAddBoardPost').addEventListener('click', () => openBoardPostModal(null, '건의'));
-        container.querySelector('#btnAddBoardPoll').addEventListener('click', () => openBoardPostModal(null, '투표'));
+        const toggleSelectBtn = container.querySelector('#btnToggleBoardSelect');
+        if (toggleSelectBtn) {
+          toggleSelectBtn.addEventListener('click', () => {
+            state.boardSelectMode = !state.boardSelectMode;
+            if (!state.boardSelectMode) state.boardSelectedIds = [];
+            renderBoard();
+            if (window.lucide) window.lucide.createIcons();
+          });
+        }
+        const addPostBtn = container.querySelector('#btnAddBoardPost');
+        if (addPostBtn) addPostBtn.addEventListener('click', () => openBoardPostModal(null, '건의'));
+        const addPollBtn = container.querySelector('#btnAddBoardPoll');
+        if (addPollBtn) addPollBtn.addEventListener('click', () => openBoardPostModal(null, '투표'));
+        const selectAllBtn = container.querySelector('#btnBoardSelectAll');
+        if (selectAllBtn) {
+          const visibleIds = Array.from(container.querySelectorAll('[data-board-id]'))
+            .filter(el => !el.classList.contains('hidden'))
+            .map(el => el.dataset.boardId);
+          const allVisSelected = visibleIds.length > 0 && visibleIds.every(id => selectedSet.has(id));
+          selectAllBtn.textContent = allVisSelected ? '선택 해제' : '전체 선택';
+          selectAllBtn.addEventListener('click', () => {
+            const cur = new Set(state.boardSelectedIds || []);
+            if (allVisSelected) {
+              visibleIds.forEach(id => cur.delete(id));
+            } else {
+              visibleIds.forEach(id => cur.add(id));
+            }
+            state.boardSelectedIds = Array.from(cur);
+            renderBoard();
+            if (window.lucide) window.lucide.createIcons();
+          });
+        }
+        const bulkDelBtn = container.querySelector('#btnBoardBulkDelete');
+        if (bulkDelBtn) {
+          bulkDelBtn.addEventListener('click', () => {
+            const ids = (state.boardSelectedIds || []).slice();
+            if (ids.length === 0) return;
+            openConfirmModal('선택한 글 삭제', `선택한 ${ids.length}개의 게시글을 삭제할까요? 삭제 후에는 되돌릴 수 없습니다.`, async () => {
+              const delSet = new Set(ids);
+              state.data.boardPosts = (state.data.boardPosts || []).filter(x => !delSet.has(x.id));
+              state.boardSelectedIds = [];
+              state.boardSelectMode = false;
+              saveLocalData();
+              renderBoard();
+              if (window.lucide) window.lucide.createIcons();
+              await Promise.all(ids.map(id => deleteRemoteDoc('boardPosts', id)));
+              logActivity('delete', '자유게시판', '일괄 삭제', `${ids.length}건 삭제`);
+              showToast(`${ids.length}개의 글이 삭제되었습니다.`);
+            });
+          });
+        }
         container.querySelectorAll('[data-board-cat-btn]').forEach(btn => {
           btn.addEventListener('click', () => {
             state.boardFilterCategory = btn.dataset.boardCatBtn;
@@ -6485,7 +6574,19 @@
           });
         }
         container.querySelectorAll('[data-board-id]').forEach(card => {
-          card.addEventListener('click', () => openBoardDetailModal(card.dataset.boardId));
+          card.addEventListener('click', () => {
+            const id = card.dataset.boardId;
+            if (selectMode && isAdmin()) {
+              const cur = new Set(state.boardSelectedIds || []);
+              if (cur.has(id)) cur.delete(id);
+              else cur.add(id);
+              state.boardSelectedIds = Array.from(cur);
+              renderBoard();
+              if (window.lucide) window.lucide.createIcons();
+              return;
+            }
+            openBoardDetailModal(id);
+          });
         });
       }
 
@@ -6600,7 +6701,7 @@
 
             <div class="flex justify-end gap-2 pt-1">
               <button type="button" id="btnCancelBoardPost" class="tap-btn px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">취소</button>
-              <button type="submit" class="tap-btn px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">${existing ? '수정 저장' : '등록하기'}</button>
+              <button type="submit" id="btnSubmitBoardPost" class="tap-btn px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed">${existing ? '수정 저장' : '등록하기'}</button>
             </div>
           </form>
         `;
@@ -6669,9 +6770,15 @@
           r.addEventListener('change', () => toggleCatUI(r.value));
         });
 
-        document.getElementById('btnCancelBoardPost').addEventListener('click', () => closeModal());
+        let isSubmittingBoardPost = false;
+        const submitBoardBtn = document.getElementById('btnSubmitBoardPost');
+        document.getElementById('btnCancelBoardPost').addEventListener('click', () => {
+          if (isSubmittingBoardPost) return;
+          closeModal();
+        });
         document.getElementById('boardPostForm').addEventListener('submit', async (e) => {
           e.preventDefault();
+          if (isSubmittingBoardPost) return;
           const fd = new FormData(e.target);
           const title = String(fd.get('bTitle') || '').trim();
           const content = String(fd.get('bContent') || '').trim();
@@ -6735,18 +6842,32 @@
             };
             state.data.boardPosts.unshift(rec);
           }
-          saveLocalData();
-          await syncDoc('boardPosts', rec.id, rec);
-
-          if (!existing && isPoll && fd.get('pAlsoNotice') === 'on' && isAdmin()) {
-            await createNoticeFromPoll(rec);
+          isSubmittingBoardPost = true;
+          const origBtnText = submitBoardBtn ? submitBoardBtn.textContent : '';
+          if (submitBoardBtn) {
+            submitBoardBtn.disabled = true;
+            submitBoardBtn.textContent = existing ? '저장 중...' : '등록 중...';
           }
+          try {
+            saveLocalData();
+            await syncDoc('boardPosts', rec.id, rec);
 
-          closeModal();
-          renderBoard();
-          if (window.lucide) window.lucide.createIcons();
-          logActivity(existing ? 'update' : 'create', '자유게시판', existing ? (isPoll ? '투표 수정' : '게시글 수정') : (isPoll ? '투표 등록' : '게시글 등록'), isAnonymous ? '(익명)' : title);
-          showToast(existing ? '수정되었습니다.' : (isPoll ? '투표가 등록되었습니다.' : '게시글이 등록되었습니다.'));
+            if (!existing && isPoll && fd.get('pAlsoNotice') === 'on' && isAdmin()) {
+              await createNoticeFromPoll(rec);
+            }
+
+            closeModal();
+            renderBoard();
+            if (window.lucide) window.lucide.createIcons();
+            logActivity(existing ? 'update' : 'create', '자유게시판', existing ? (isPoll ? '투표 수정' : '게시글 수정') : (isPoll ? '투표 등록' : '게시글 등록'), isAnonymous ? '(익명)' : title);
+            showToast(existing ? '수정되었습니다.' : (isPoll ? '투표가 등록되었습니다.' : '게시글이 등록되었습니다.'));
+          } finally {
+            isSubmittingBoardPost = false;
+            if (submitBoardBtn && document.body.contains(submitBoardBtn)) {
+              submitBoardBtn.disabled = false;
+              submitBoardBtn.textContent = origBtnText;
+            }
+          }
         });
       }
 
@@ -7182,25 +7303,36 @@
           });
         });
 
-        document.getElementById('boardCommentForm').addEventListener('submit', async (e) => {
+        let isSubmittingComment = false;
+        const commentFormEl = document.getElementById('boardCommentForm');
+        commentFormEl.addEventListener('submit', async (e) => {
           e.preventDefault();
+          if (isSubmittingComment) return;
           const fd = new FormData(e.target);
           const content = String(fd.get('cContent') || '').trim();
           const isAnonymous = fd.get('cAnon') === 'on';
           if (!content) return;
-          if (!Array.isArray(post.comments)) post.comments = [];
-          post.comments.push({
-            id: uid('cm'),
-            content,
-            isAnonymous,
-            authorId: state.currentUser ? state.currentUser.id : '',
-            authorName: state.currentUser ? (state.currentUser.name || '교사') : '교사',
-            createdAt: new Date().toISOString()
-          });
-          saveLocalData();
-          await syncDoc('boardPosts', post.id, post);
-          renderBoard();
-          openBoardDetailModal(post.id);
+          const cBtn = commentFormEl.querySelector('button[type="submit"]');
+          isSubmittingComment = true;
+          if (cBtn) { cBtn.disabled = true; cBtn.classList.add('opacity-60'); }
+          try {
+            if (!Array.isArray(post.comments)) post.comments = [];
+            post.comments.push({
+              id: uid('cm'),
+              content,
+              isAnonymous,
+              authorId: state.currentUser ? state.currentUser.id : '',
+              authorName: state.currentUser ? (state.currentUser.name || '교사') : '교사',
+              createdAt: new Date().toISOString()
+            });
+            saveLocalData();
+            await syncDoc('boardPosts', post.id, post);
+            renderBoard();
+            openBoardDetailModal(post.id);
+          } finally {
+            isSubmittingComment = false;
+            if (cBtn && document.body.contains(cBtn)) { cBtn.disabled = false; cBtn.classList.remove('opacity-60'); }
+          }
         });
       }
 
