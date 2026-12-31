@@ -6369,7 +6369,7 @@
           syncDoc('notices', rec.id, rec),
           syncDoc('boardPosts', post.id, post)
         ]);
-        updateNoticeBadge();
+        updateAuthUI();
         logActivity('create', '공지사항', '투표 공지 등록', rec.title);
         showToast('공지사항에도 함께 등록되었습니다!');
         return true;
@@ -6942,6 +6942,9 @@
             if (window.lucide) window.lucide.createIcons();
             logActivity(existing ? 'update' : 'create', '자유게시판', existing ? (isPoll ? '투표 수정' : '게시글 수정') : (isPoll ? '투표 등록' : '게시글 등록'), isAnonymous ? '(익명)' : title);
             showToast(existing ? '수정되었습니다.' : (isPoll ? '투표가 등록되었습니다.' : '게시글이 등록되었습니다.'));
+          } catch (err) {
+            console.error('Board post save error:', err);
+            showToast('저장 중 오류가 발생했습니다. 다시 시도해 주세요.');
           } finally {
             isSubmittingBoardPost = false;
             if (submitBoardBtn && document.body.contains(submitBoardBtn)) {
