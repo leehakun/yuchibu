@@ -5356,11 +5356,12 @@
       }
 
       // ============================================================
-      // 자유게시판 (의견 청취용)
+      // 자유게시판 (의견 청취용 + 투표)
       // ============================================================
-      const BOARD_CATEGORIES = ['전체', '자유', '건의', '나눔'];
+      const BOARD_CATEGORIES = ['전체', '투표', '자유', '건의', '나눔'];
 
       function getBoardCatBadge(cat) {
+        if (cat === '투표') return 'bg-indigo-50 text-indigo-700 border-indigo-200/80';
         if (cat === '건의') return 'bg-amber-50 text-amber-800 border-amber-200/80';
         if (cat === '나눔') return 'bg-sky-50 text-sky-700 border-sky-200/80';
         return 'bg-emerald-50 text-emerald-700 border-emerald-200/80';
@@ -5377,10 +5378,62 @@
         return `${d.getFullYear()}.${mm}.${dd} ${hh}:${mi}`;
       }
 
+      function addDaysStr(baseStr, days) {
+        const d = new Date((baseStr || getTodayStr()) + 'T00:00:00');
+        if (isNaN(d.getTime())) return getTodayStr();
+        d.setDate(d.getDate() + days);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+      }
+
+      function getPollStatus(poll) {
+        if (!poll) return { key: 'closed', label: '마감', cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+        const today = getTodayStr();
+        const s = String(poll.startDate || '').trim();
+        const e = String(poll.endDate || '').trim();
+        if (s && today < s) return { key: 'upcoming', label: '예정', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+        if (e && today > e) return { key: 'closed', label: '마감', cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+        return { key: 'active', label: '진행 중', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+      }
+
       function canManageBoardItem(item) {
         if (isAdmin()) return true;
         if (!item || !state.currentUser) return false;
         return Boolean(item.authorId && state.currentUser.id && item.authorId === state.currentUser.id);
+      }
+
+      async function createNoticeFromPoll(post) {
+        if (!requireAdmin()) return false;
+        const poll = post && post.poll;
+        if (!poll) return false;
+        if (!Array.isArray(state.data.notices)) state.data.notices = [];
+        const optLines = (poll.options || []).map((o, i) => `${i + 1}. ${o}`).join('\n');
+        const modeTxt = poll.multiple ? '다중 선택' : '단일 선택';
+        const rec = {
+          id: uid('n'),
+          title: `[투표] ${post.title}`,
+          content: `${post.content ? post.content + '\n\n' : ''}📊 투표 안내 (${modeTxt})\n${optLines}\n\n하단 [게시판] 탭에서 투표에 참여해 주세요!`,
+          startDate: poll.startDate || getTodayStr(),
+          endDate: poll.endDate || '',
+          createdAt: getTodayStr(),
+          authorId: state.currentUser?.id || '',
+          authorName: state.currentUser?.name || '관리자',
+          readBy: {},
+          dismissedBy: {}
+        };
+        state.data.notices.unshift(rec);
+        post.noticeId = rec.id;
+        saveLocalData();
+        await Promise.all([
+          syncDoc('notices', rec.id, rec),
+          syncDoc('boardPosts', post.id, post)
+        ]);
+        updateNoticeBadge();
+        logActivity('create', '공지사항', '투표 공지 등록', rec.title);
+        showToast('공지사항에도 함께 등록되었습니다!');
+        return true;
       }
 
       function applyBoardFilter(val) {
@@ -5411,7 +5464,7 @@
         const q = (state.boardSearch || '').trim().toLowerCase();
         const myUid = state.currentUser ? state.currentUser.id : '';
 
-        const counts = { '전체': posts.length, '자유': 0, '건의': 0, '나눔': 0 };
+        const counts = { '전체': posts.length, '투표': 0, '자유': 0, '건의': 0, '나눔': 0 };
         posts.forEach(p => {
           const c = BOARD_CATEGORIES.includes(p.category) ? p.category : '자유';
           counts[c] = (counts[c] || 0) + 1;
@@ -5419,7 +5472,8 @@
 
         const hasVisible = posts.some(p => {
           const c = p.category || '자유';
-          const hay = `${p.title || ''} ${p.content || ''} ${p.isAnonymous ? '익명' : (p.authorName || '')}`.toLowerCase();
+          const pollTxt = p.poll && Array.isArray(p.poll.options) ? p.poll.options.join(' ') : '';
+          const hay = `${p.title || ''} ${p.content || ''} ${pollTxt} ${p.isAnonymous ? '익명' : (p.authorName || '')}`.toLowerCase();
           return (activeCat === '전체' || c === activeCat) && (!q || hay.includes(q));
         });
 
@@ -5427,12 +5481,18 @@
           <div class="flex items-center justify-between gap-2 mb-3">
             <div>
               <h2 class="text-base font-bold text-slate-900">자유게시판</h2>
-              <p class="text-[11px] text-slate-500 mt-0.5">의견·건의·나눔을 자유롭게 남겨주세요 (익명 작성 가능)</p>
+              <p class="text-[11px] text-slate-500 mt-0.5">의견·건의·나눔 및 투표로 함께 결정해요</p>
             </div>
-            <button type="button" id="btnAddBoardPost" class="tap-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm shrink-0">
-              <i data-lucide="pen-line" class="w-4 h-4"></i>
-              <span>글쓰기</span>
-            </button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" id="btnAddBoardPoll" class="tap-btn inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm">
+                <i data-lucide="bar-chart-2" class="w-4 h-4"></i>
+                <span>투표</span>
+              </button>
+              <button type="button" id="btnAddBoardPost" class="tap-btn inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
+                <i data-lucide="pen-line" class="w-4 h-4"></i>
+                <span>글쓰기</span>
+              </button>
+            </div>
           </div>
 
           <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 mb-2.5">
@@ -5444,7 +5504,7 @@
 
           <div class="relative mb-3">
             <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-            <input type="text" id="boardSearchInput" value="${escapeHtml(state.boardSearch || '')}" placeholder="제목, 내용, 작성자 검색" class="w-full h-10 pl-9 pr-9 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+            <input type="text" id="boardSearchInput" value="${escapeHtml(state.boardSearch || '')}" placeholder="제목, 내용, 항목, 작성자 검색" class="w-full h-10 pl-9 pr-9 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
             <button type="button" id="boardSearchClear" class="${state.boardSearch ? '' : 'hidden '}tap-btn absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700">
               <i data-lucide="x" class="w-4 h-4"></i>
             </button>
@@ -5456,29 +5516,55 @@
                 <i data-lucide="message-square-text" class="w-6 h-6"></i>
               </div>
               <p class="text-sm font-bold text-slate-700">아직 등록된 글이 없어요</p>
-              <p class="text-xs text-slate-400 mt-1">운영 아이디어나 건의 사항을 편하게 남겨보세요.</p>
+              <p class="text-xs text-slate-400 mt-1">운영 아이디어나 투표를 편하게 올려보세요.</p>
             </div>
           ` : `
             <div id="boardPostList" class="space-y-2.5">
               ${posts.map(p => {
                 const c = p.category || '자유';
+                const isPoll = c === '투표' && p.poll && Array.isArray(p.poll.options);
                 const authorLabel = p.isAnonymous ? '익명' : (p.authorName || '교사');
                 const likesObj = p.likes && typeof p.likes === 'object' ? p.likes : {};
                 const likeCount = Object.values(likesObj).filter(Boolean).length;
                 const likedByMe = Boolean(myUid && likesObj[myUid]);
                 const commentCount = Array.isArray(p.comments) ? p.comments.length : 0;
-                const hay = `${p.title || ''} ${p.content || ''} ${authorLabel}`;
+                const pollTxt = isPoll ? p.poll.options.join(' ') : '';
+                const hay = `${p.title || ''} ${p.content || ''} ${pollTxt} ${authorLabel}`;
                 const isHidden = !((activeCat === '전체' || c === activeCat) && (!q || hay.toLowerCase().includes(q)));
+
+                let pollSummaryHtml = '';
+                if (isPoll) {
+                  const st = getPollStatus(p.poll);
+                  const votesObj = p.poll.votes && typeof p.poll.votes === 'object' ? p.poll.votes : {};
+                  const voterCount = Object.keys(votesObj).length;
+                  const myVoted = Boolean(myUid && votesObj[myUid]);
+                  const periodTxt = (p.poll.startDate || p.poll.endDate)
+                    ? `${(p.poll.startDate || '').slice(5).replace('-', '.')} ~ ${(p.poll.endDate || '').slice(5).replace('-', '.')}`
+                    : '상시';
+                  pollSummaryHtml = `
+                    <div class="mb-2.5 p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-100 flex items-center justify-between gap-2 text-[11px]">
+                      <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="px-1.5 py-0.5 rounded-md font-bold border ${st.cls}">${st.label}</span>
+                        <span class="text-indigo-900 font-medium">${p.poll.multiple ? '다중' : '단일'} · ${p.poll.options.length}개 항목</span>
+                        <span class="text-slate-500">· ${escapeHtml(periodTxt)}</span>
+                      </div>
+                      <span class="font-bold ${myVoted ? 'text-emerald-700' : 'text-indigo-700'} shrink-0">${voterCount}명 참여${myVoted ? ' ✓' : ''}</span>
+                    </div>
+                  `;
+                }
+
                 return `
-                  <article data-board-id="${escapeHtml(p.id)}" data-board-cat="${escapeHtml(c)}" data-board-hay="${escapeHtml(hay)}" class="${isHidden ? 'hidden ' : ''}bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm hover:border-emerald-300 transition cursor-pointer">
+                  <article data-board-id="${escapeHtml(p.id)}" data-board-cat="${escapeHtml(c)}" data-board-hay="${escapeHtml(hay)}" class="${isHidden ? 'hidden ' : ''}bg-white rounded-2xl border ${isPoll ? 'border-indigo-200/80' : 'border-slate-200/80'} p-3.5 shadow-sm hover:border-emerald-300 transition cursor-pointer">
                     <div class="flex items-start justify-between gap-2 mb-1">
                       <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                         <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${getBoardCatBadge(c)}">${escapeHtml(c)}</span>
+                        ${p.noticeId ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200/70">공지</span>` : ''}
                         <h3 class="text-sm font-bold text-slate-900 truncate">${escapeHtml(p.title || '(제목 없음)')}</h3>
                       </div>
                       <span class="text-[11px] text-slate-400 shrink-0">${escapeHtml(formatBoardDate(p.createdAt).slice(5, 16))}</span>
                     </div>
-                    <p class="text-xs text-slate-600 line-clamp-2 whitespace-pre-line leading-relaxed mb-2.5">${escapeHtml(p.content || '')}</p>
+                    ${p.content ? `<p class="text-xs text-slate-600 line-clamp-2 whitespace-pre-line leading-relaxed mb-2">${escapeHtml(p.content)}</p>` : ''}
+                    ${pollSummaryHtml}
                     <div class="flex items-center justify-between text-[11px] text-slate-500">
                       <span class="inline-flex items-center gap-1 font-medium ${p.isAnonymous ? 'text-slate-500' : 'text-slate-700'}">
                         <i data-lucide="${p.isAnonymous ? 'user-round' : 'user'}" class="w-3 h-3"></i>
@@ -5503,7 +5589,8 @@
           `}
         `;
 
-        container.querySelector('#btnAddBoardPost').addEventListener('click', () => openBoardPostModal(null));
+        container.querySelector('#btnAddBoardPost').addEventListener('click', () => openBoardPostModal(null, '건의'));
+        container.querySelector('#btnAddBoardPoll').addEventListener('click', () => openBoardPostModal(null, '투표'));
         container.querySelectorAll('[data-board-cat-btn]').forEach(btn => {
           btn.addEventListener('click', () => {
             state.boardFilterCategory = btn.dataset.boardCatBtn;
@@ -5530,42 +5617,157 @@
         });
       }
 
-      function openBoardPostModal(existing) {
+      function openBoardPostModal(existing, defaultCat) {
         if (existing && !canManageBoardItem(existing)) {
           showToast('작성자 또는 관리자만 수정할 수 있습니다.');
           return;
         }
-        const cat = existing ? (existing.category || '자유') : '건의';
+        const initialCat = existing ? (existing.category || '자유') : (defaultCat || '건의');
         const isAnon = existing ? Boolean(existing.isAnonymous) : false;
+        const exPoll = (existing && existing.poll) ? existing.poll : null;
+        const today = getTodayStr();
+        let pollOptions = (exPoll && Array.isArray(exPoll.options) && exPoll.options.length >= 2)
+          ? exPoll.options.slice()
+          : ['', ''];
+        const initStart = exPoll?.startDate || today;
+        const initEnd = exPoll?.endDate || addDaysStr(today, 7);
+        const initMultiple = Boolean(exPoll?.multiple);
+
+        const renderOptionRows = () => pollOptions.map((val, idx) => `
+          <div class="flex items-center gap-1.5" data-poll-opt-row="${idx}">
+            <span class="w-5 text-center text-[11px] font-bold text-slate-400 shrink-0">${idx + 1}</span>
+            <input type="text" data-poll-opt-input="${idx}" value="${escapeHtml(val)}" placeholder="항목 ${idx + 1}" class="flex-1 h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500" />
+            ${pollOptions.length > 2 ? `<button type="button" data-poll-opt-del="${idx}" class="tap-btn p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 shrink-0" aria-label="항목 삭제"><i data-lucide="x" class="w-4 h-4"></i></button>` : ''}
+          </div>
+        `).join('');
+
         const html = `
           <form id="boardPostForm" class="space-y-3.5">
-            <div class="grid grid-cols-3 gap-2">
-              ${['자유', '건의', '나눔'].map(c => `
+            <div class="grid grid-cols-4 gap-1.5">
+              ${['투표', '자유', '건의', '나눔'].map(c => `
                 <label class="cursor-pointer">
-                  <input type="radio" name="bCategory" value="${c}" ${cat === c ? 'checked' : ''} class="peer hidden" />
+                  <input type="radio" name="bCategory" value="${c}" ${initialCat === c ? 'checked' : ''} class="peer hidden" />
                   <div class="text-center py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 peer-checked:bg-slate-900 peer-checked:text-white peer-checked:border-slate-900 transition">${c}</div>
                 </label>
               `).join('')}
             </div>
+
             <div>
               <label class="block text-xs font-semibold text-slate-700 mb-1">제목 *</label>
-              <input type="text" name="bTitle" required maxlength="80" value="${escapeHtml(existing ? existing.title : '')}" placeholder="예: 간식 배식 동선 아이디어" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+              <input type="text" name="bTitle" required maxlength="80" value="${escapeHtml(existing ? existing.title : '')}" placeholder="예: 여름 성경학교 날짜 투표" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
             </div>
+
             <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">내용 *</label>
-              <textarea name="bContent" required rows="5" placeholder="자유롭게 의견을 적어주세요." class="w-full p-3 rounded-xl border border-slate-200 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">${escapeHtml(existing ? existing.content : '')}</textarea>
+              <label class="block text-xs font-semibold text-slate-700 mb-1" id="bContentLabel">${initialCat === '투표' ? '설명 (선택)' : '내용 *'}</label>
+              <textarea name="bContent" ${initialCat === '투표' ? '' : 'required'} rows="${initialCat === '투표' ? 3 : 5}" placeholder="${initialCat === '투표' ? '투표 배경이나 참고 내용을 적어주세요.' : '자유롭게 의견을 적어주세요.'}" class="w-full p-3 rounded-xl border border-slate-200 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">${escapeHtml(existing ? existing.content : '')}</textarea>
             </div>
-            <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2.5">
+
+            <!-- 투표 설정 영역 -->
+            <div id="pollConfigArea" class="${initialCat === '투표' ? '' : 'hidden '}space-y-3 p-3.5 rounded-2xl bg-indigo-50/50 border border-indigo-200/80">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-indigo-900">투표 항목 설정</span>
+                <button type="button" id="btnAddPollOpt" class="tap-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50">
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i> 항목 추가
+                </button>
+              </div>
+              <div id="pollOptionsWrap" class="space-y-1.5">${renderOptionRows()}</div>
+
+              <div class="grid grid-cols-2 gap-2 pt-1">
+                <div>
+                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">시작일</label>
+                  <input type="date" name="pStartDate" value="${escapeHtml(initStart)}" class="w-full h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs" />
+                </div>
+                <div>
+                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">종료일</label>
+                  <input type="date" name="pEndDate" value="${escapeHtml(initEnd)}" class="w-full h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 gap-2">
+                <label class="cursor-pointer">
+                  <input type="radio" name="pMultiple" value="single" ${!initMultiple ? 'checked' : ''} class="peer hidden" />
+                  <div class="text-center py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 peer-checked:bg-indigo-600 peer-checked:text-white peer-checked:border-indigo-600 transition">단일 선택</div>
+                </label>
+                <label class="cursor-pointer">
+                  <input type="radio" name="pMultiple" value="multi" ${initMultiple ? 'checked' : ''} class="peer hidden" />
+                  <div class="text-center py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 peer-checked:bg-indigo-600 peer-checked:text-white peer-checked:border-indigo-600 transition">다중 선택</div>
+                </label>
+              </div>
+
+              <p class="text-[11px] text-indigo-800/80 leading-relaxed">※ 투표는 함께 결정하기 위해 <strong>선택한 사람 이름이 공개</strong>됩니다.</p>
+
+              ${(!existing && isAdmin()) ? `
+                <label class="flex items-center gap-2 text-xs text-slate-800 cursor-pointer select-none bg-white border border-indigo-200/80 rounded-xl px-3 py-2">
+                  <input type="checkbox" name="pAlsoNotice" class="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+                  <span><strong>공지사항에도 함께 등록</strong> (접속 시 팝업 안내)</span>
+                </label>
+              ` : ''}
+            </div>
+
+            <label id="bAnonWrap" class="${initialCat === '투표' ? 'hidden ' : ''}flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2.5">
               <input type="checkbox" name="bAnon" ${isAnon ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
               <span><strong>익명으로 작성하기</strong> <span class="text-slate-400">(이름이 다른 분에게 보이지 않습니다)</span></span>
             </label>
+
             <div class="flex justify-end gap-2 pt-1">
               <button type="button" id="btnCancelBoardPost" class="tap-btn px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">취소</button>
               <button type="submit" class="tap-btn px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">${existing ? '수정 저장' : '등록하기'}</button>
             </div>
           </form>
         `;
-        openModal(existing ? '게시글 수정' : '자유게시판 글쓰기', html);
+        openModal(existing ? '게시글 수정' : (initialCat === '투표' ? '투표 만들기' : '자유게시판 글쓰기'), html);
+        if (window.lucide) window.lucide.createIcons();
+
+        const syncOptInputs = () => {
+          document.querySelectorAll('[data-poll-opt-input]').forEach(inp => {
+            const idx = Number(inp.dataset.pollOptInput);
+            if (!isNaN(idx)) pollOptions[idx] = inp.value;
+          });
+        };
+        const refreshPollOptUI = () => {
+          const wrap = document.getElementById('pollOptionsWrap');
+          if (!wrap) return;
+          wrap.innerHTML = renderOptionRows();
+          if (window.lucide) window.lucide.createIcons();
+          wrap.querySelectorAll('[data-poll-opt-del]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              syncOptInputs();
+              const idx = Number(btn.dataset.pollOptDel);
+              pollOptions.splice(idx, 1);
+              refreshPollOptUI();
+            });
+          });
+        };
+        document.getElementById('btnAddPollOpt').addEventListener('click', () => {
+          syncOptInputs();
+          if (pollOptions.length >= 12) {
+            showToast('항목은 최대 12개까지 추가할 수 있습니다.');
+            return;
+          }
+          pollOptions.push('');
+          refreshPollOptUI();
+        });
+        document.getElementById('pollOptionsWrap').querySelectorAll('[data-poll-opt-del]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            syncOptInputs();
+            pollOptions.splice(Number(btn.dataset.pollOptDel), 1);
+            refreshPollOptUI();
+          });
+        });
+
+        const toggleCatUI = (cat) => {
+          const isPoll = cat === '투표';
+          document.getElementById('pollConfigArea').classList.toggle('hidden', !isPoll);
+          document.getElementById('bAnonWrap').classList.toggle('hidden', isPoll);
+          const lbl = document.getElementById('bContentLabel');
+          const ta = document.querySelector('#boardPostForm textarea[name="bContent"]');
+          if (lbl) lbl.textContent = isPoll ? '설명 (선택)' : '내용 *';
+          if (ta) ta.required = !isPoll;
+        };
+        document.querySelectorAll('#boardPostForm input[name="bCategory"]').forEach(r => {
+          r.addEventListener('change', () => toggleCatUI(r.value));
+        });
+
         document.getElementById('btnCancelBoardPost').addEventListener('click', () => closeModal());
         document.getElementById('boardPostForm').addEventListener('submit', async (e) => {
           e.preventDefault();
@@ -5573,14 +5775,40 @@
           const title = String(fd.get('bTitle') || '').trim();
           const content = String(fd.get('bContent') || '').trim();
           const category = String(fd.get('bCategory') || '자유');
-          const isAnonymous = fd.get('bAnon') === 'on';
-          if (!title || !content) return;
+          const isPoll = category === '투표';
+          const isAnonymous = isPoll ? false : (fd.get('bAnon') === 'on');
+          if (!title) return;
+          if (!isPoll && !content) return;
+
+          let pollObj = null;
+          if (isPoll) {
+            syncOptInputs();
+            const cleanOpts = pollOptions.map(s => String(s || '').trim()).filter(Boolean);
+            if (cleanOpts.length < 2) {
+              showToast('투표 항목을 최소 2개 이상 입력해 주세요.');
+              return;
+            }
+            const startDate = String(fd.get('pStartDate') || '').trim();
+            const endDate = String(fd.get('pEndDate') || '').trim();
+            if (startDate && endDate && endDate < startDate) {
+              showToast('종료일은 시작일 이후여야 합니다.');
+              return;
+            }
+            const multiple = fd.get('pMultiple') === 'multi';
+            pollObj = {
+              options: cleanOpts,
+              startDate,
+              endDate,
+              multiple,
+              votes: (existing && existing.poll && existing.poll.votes) ? existing.poll.votes : {}
+            };
+          }
 
           if (!Array.isArray(state.data.boardPosts)) state.data.boardPosts = [];
           const nowIso = new Date().toISOString();
           let rec;
           if (existing) {
-            rec = Object.assign({}, existing, { title, content, category, isAnonymous, updatedAt: nowIso });
+            rec = Object.assign({}, existing, { title, content, category, isAnonymous, poll: pollObj, updatedAt: nowIso });
             const idx = state.data.boardPosts.findIndex(x => x.id === existing.id);
             if (idx >= 0) state.data.boardPosts[idx] = rec;
           } else {
@@ -5590,6 +5818,8 @@
               title,
               content,
               isAnonymous,
+              poll: pollObj,
+              noticeId: '',
               authorId: state.currentUser ? state.currentUser.id : '',
               authorName: state.currentUser ? (state.currentUser.name || '교사') : '교사',
               likes: {},
@@ -5601,11 +5831,16 @@
           }
           saveLocalData();
           await syncDoc('boardPosts', rec.id, rec);
+
+          if (!existing && isPoll && fd.get('pAlsoNotice') === 'on' && isAdmin()) {
+            await createNoticeFromPoll(rec);
+          }
+
           closeModal();
           renderBoard();
           if (window.lucide) window.lucide.createIcons();
-          logActivity(existing ? 'update' : 'create', '자유게시판', existing ? '게시글 수정' : '게시글 등록', isAnonymous ? '(익명)' : title);
-          showToast(existing ? '게시글이 수정되었습니다.' : '게시글이 등록되었습니다.');
+          logActivity(existing ? 'update' : 'create', '자유게시판', existing ? (isPoll ? '투표 수정' : '게시글 수정') : (isPoll ? '투표 등록' : '게시글 등록'), isAnonymous ? '(익명)' : title);
+          showToast(existing ? '수정되었습니다.' : (isPoll ? '투표가 등록되었습니다.' : '게시글이 등록되었습니다.'));
         });
       }
 
@@ -5613,12 +5848,124 @@
         const post = (state.data.boardPosts || []).find(x => x.id === postId);
         if (!post) return;
         const myUid = state.currentUser ? state.currentUser.id : '';
+        const myName = state.currentUser ? (state.currentUser.name || '교사') : '교사';
         const likesObj = post.likes && typeof post.likes === 'object' ? post.likes : {};
         const likeCount = Object.values(likesObj).filter(Boolean).length;
         const likedByMe = Boolean(myUid && likesObj[myUid]);
         const comments = Array.isArray(post.comments) ? post.comments : [];
         const authorLabel = post.isAnonymous ? '익명' : (post.authorName || '교사');
         const canEdit = canManageBoardItem(post);
+        const isPoll = post.category === '투표' && post.poll && Array.isArray(post.poll.options);
+
+        let pollHtml = '';
+        if (isPoll) {
+          const poll = post.poll;
+          const st = getPollStatus(poll);
+          const votesObj = poll.votes && typeof poll.votes === 'object' ? poll.votes : {};
+          const voterEntries = Object.entries(votesObj).filter(([, v]) => v && Array.isArray(v.options) && v.options.length > 0);
+          const totalVoters = voterEntries.length;
+          const myVote = (myUid && votesObj[myUid] && Array.isArray(votesObj[myUid].options)) ? votesObj[myUid].options : [];
+          const optionVoters = poll.options.map(() => []);
+          voterEntries.forEach(([uidKey, v]) => {
+            const vName = v.name || '교사';
+            v.options.forEach(optIdx => {
+              if (optIdx >= 0 && optIdx < optionVoters.length) {
+                optionVoters[optIdx].push({ uid: uidKey, name: vName });
+              }
+            });
+          });
+          const maxVotes = Math.max(0, ...optionVoters.map(arr => arr.length));
+          const totalSelections = optionVoters.reduce((s, arr) => s + arr.length, 0);
+          const approvedAccounts = (state.data.accounts || []).filter(a => a && a.status === 'approved');
+          const votedUidSet = new Set(voterEntries.map(([k]) => k));
+          const notVotedNames = approvedAccounts.filter(a => !votedUidSet.has(a.id)).map(a => a.name || a.email || '교사');
+          const periodTxt = (poll.startDate || poll.endDate) ? `${poll.startDate || '시작'} ~ ${poll.endDate || '상시'}` : '상시 진행';
+          const canVote = st.key === 'active';
+
+          pollHtml = `
+            <div class="space-y-3 p-3.5 rounded-2xl bg-indigo-50/50 border border-indigo-200/80">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${st.cls}">${st.label}</span>
+                  <span class="text-[11px] font-semibold text-indigo-900">${poll.multiple ? '다중 선택' : '단일 선택'}</span>
+                  <span class="text-[11px] text-slate-500">· ${escapeHtml(periodTxt)}</span>
+                </div>
+                <span class="text-[11px] font-bold text-indigo-700">${totalVoters}명 참여</span>
+              </div>
+
+              ${canVote ? `
+                <form id="pollVoteForm" class="space-y-2">
+                  ${poll.options.map((opt, idx) => {
+                    const checked = myVote.includes(idx);
+                    return `
+                      <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border ${checked ? 'border-indigo-500 ring-1 ring-indigo-400/40' : 'border-slate-200'} cursor-pointer hover:border-indigo-400 transition">
+                        <input type="${poll.multiple ? 'checkbox' : 'radio'}" name="pollOpt" value="${idx}" ${checked ? 'checked' : ''} class="w-4 h-4 ${poll.multiple ? 'rounded' : ''} text-indigo-600 border-slate-300 focus:ring-indigo-500 shrink-0" />
+                        <span class="text-xs font-bold text-slate-800">${escapeHtml(opt)}</span>
+                      </label>
+                    `;
+                  }).join('')}
+                  <div class="flex items-center justify-between gap-2 pt-1">
+                    ${myVote.length > 0 ? `<button type="button" id="btnCancelMyVote" class="text-[11px] text-slate-500 hover:text-rose-600 underline">내 투표 취소</button>` : '<span></span>'}
+                    <button type="submit" class="tap-btn px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm">${myVote.length > 0 ? '투표 변경하기' : '투표하기'}</button>
+                  </div>
+                </form>
+              ` : `
+                <div class="px-3 py-2 rounded-xl bg-white/80 border border-slate-200 text-xs text-slate-600 font-medium text-center">
+                  ${st.key === 'upcoming' ? `투표 시작일(${escapeHtml(poll.startDate)})부터 참여할 수 있습니다.` : '종료된 투표입니다. 아래 결과를 확인하세요.'}
+                </div>
+              `}
+
+              <!-- 투표 결과 & 선택자 보기 좋은 뷰 -->
+              <div class="pt-3 border-t border-indigo-200/70 space-y-2.5">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-bold text-slate-800">투표 현황 (선택자 공개)</span>
+                  <span class="text-[11px] text-slate-500">총 ${totalSelections}표</span>
+                </div>
+                ${poll.options.map((opt, idx) => {
+                  const voters = optionVoters[idx];
+                  const cnt = voters.length;
+                  const pct = totalVoters > 0 ? Math.round((cnt / totalVoters) * 100) : 0;
+                  const isTop = maxVotes > 0 && cnt === maxVotes;
+                  return `
+                    <div class="p-2.5 rounded-xl bg-white border ${isTop ? 'border-emerald-300 ring-1 ring-emerald-200/70' : 'border-slate-200/80'} space-y-1.5">
+                      <div class="flex items-center justify-between gap-2 text-xs">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                          <span class="font-bold text-slate-900 truncate">${escapeHtml(opt)}</span>
+                          ${isTop ? `<span class="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">최다</span>` : ''}
+                        </div>
+                        <span class="font-bold ${isTop ? 'text-emerald-700' : 'text-slate-600'} shrink-0">${cnt}명 (${pct}%)</span>
+                      </div>
+                      <div class="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div class="h-full rounded-full transition-all ${isTop ? 'bg-emerald-500' : 'bg-indigo-400'}" style="width:${pct}%"></div>
+                      </div>
+                      ${voters.length > 0 ? `
+                        <div class="flex flex-wrap gap-1 pt-0.5">
+                          ${voters.map(v => `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium ${v.uid === myUid ? 'bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold' : 'bg-slate-100 text-slate-700'}">${escapeHtml(v.name)}</span>`).join('')}
+                        </div>
+                      ` : `<div class="text-[11px] text-slate-400">아직 선택한 사람이 없습니다.</div>`}
+                    </div>
+                  `;
+                }).join('')}
+
+                ${notVotedNames.length > 0 ? `
+                  <div class="text-[11px] text-slate-500 pt-1 leading-relaxed">
+                    <span class="font-semibold text-slate-600">미참여 (${notVotedNames.length}명):</span> ${escapeHtml(notVotedNames.join(', '))}
+                  </div>
+                ` : (approvedAccounts.length > 0 ? `<div class="text-[11px] font-bold text-emerald-700 pt-1">✓ 모든 승인 계정이 투표에 참여했습니다!</div>` : '')}
+              </div>
+
+              ${isAdmin() ? `
+                <div class="pt-1 flex justify-end">
+                  ${post.noticeId
+                    ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 border border-rose-200/70 text-[11px] font-bold">✓ 공지사항 등록됨</span>`
+                    : `<button type="button" id="btnPromotePollNotice" class="tap-btn inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 text-[11px] font-bold">
+                        <i data-lucide="megaphone" class="w-3.5 h-3.5"></i> 공지사항으로 올리기
+                      </button>`}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }
 
         const html = `
           <div class="space-y-4">
@@ -5631,7 +5978,8 @@
               <h3 class="text-base font-bold text-slate-900 leading-snug">${escapeHtml(post.title || '')}</h3>
             </div>
 
-            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 text-sm text-slate-800 whitespace-pre-line leading-relaxed">${escapeHtml(post.content || '')}</div>
+            ${post.content ? `<div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 text-sm text-slate-800 whitespace-pre-line leading-relaxed">${escapeHtml(post.content)}</div>` : ''}
+            ${pollHtml}
 
             <div class="flex items-center justify-between gap-2">
               <button type="button" id="btnToggleBoardLike" class="tap-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold ${likedByMe ? 'bg-rose-50 text-rose-600 border-rose-200' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">
@@ -5677,7 +6025,50 @@
             </div>
           </div>
         `;
-        openModal('자유게시판', html);
+        openModal(isPoll ? '투표 참여 및 결과' : '자유게시판', html);
+        if (window.lucide) window.lucide.createIcons();
+
+        const voteForm = document.getElementById('pollVoteForm');
+        if (voteForm) {
+          voteForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (!myUid) return;
+            const checked = Array.from(voteForm.querySelectorAll('input[name="pollOpt"]:checked')).map(el => Number(el.value));
+            if (checked.length === 0) {
+              showToast('항목을 하나 이상 선택해 주세요.');
+              return;
+            }
+            if (!post.poll.votes || typeof post.poll.votes !== 'object') post.poll.votes = {};
+            post.poll.votes[myUid] = { name: myName, options: checked, votedAt: new Date().toISOString() };
+            saveLocalData();
+            await syncDoc('boardPosts', post.id, post);
+            renderBoard();
+            openBoardDetailModal(post.id);
+            logActivity('update', '자유게시판', '투표 참여', post.title);
+            showToast('투표가 반영되었습니다!');
+          });
+        }
+
+        const cancelVoteBtn = document.getElementById('btnCancelMyVote');
+        if (cancelVoteBtn) {
+          cancelVoteBtn.addEventListener('click', async () => {
+            if (!myUid || !post.poll.votes) return;
+            delete post.poll.votes[myUid];
+            saveLocalData();
+            await syncDoc('boardPosts', post.id, post);
+            renderBoard();
+            openBoardDetailModal(post.id);
+            showToast('내 투표가 취소되었습니다.');
+          });
+        }
+
+        const promoteBtn = document.getElementById('btnPromotePollNotice');
+        if (promoteBtn) {
+          promoteBtn.addEventListener('click', async () => {
+            const ok = await createNoticeFromPoll(post);
+            if (ok) openBoardDetailModal(post.id);
+          });
+        }
 
         document.getElementById('btnToggleBoardLike').addEventListener('click', async () => {
           if (!myUid) return;
@@ -5695,14 +6086,14 @@
 
         const delBtn = document.getElementById('btnDeleteBoardPost');
         if (delBtn) delBtn.addEventListener('click', () => {
-          openConfirmModal('게시글 삭제', '이 게시글과 댓글을 삭제하시겠습니까?', async () => {
+          openConfirmModal(isPoll ? '투표 삭제' : '게시글 삭제', '이 글과 댓글을 삭제하시겠습니까?', async () => {
             state.data.boardPosts = (state.data.boardPosts || []).filter(x => x.id !== post.id);
             saveLocalData();
             await deleteRemoteDoc('boardPosts', post.id);
             renderBoard();
             if (window.lucide) window.lucide.createIcons();
-            logActivity('delete', '자유게시판', '게시글 삭제', post.isAnonymous ? '(익명)' : post.title);
-            showToast('게시글이 삭제되었습니다.');
+            logActivity('delete', '자유게시판', isPoll ? '투표 삭제' : '게시글 삭제', post.isAnonymous ? '(익명)' : post.title);
+            showToast('삭제되었습니다.');
           });
         });
 
@@ -6057,4 +6448,4 @@
     })();
   </script>
 </body>
-</html>
+</htm
