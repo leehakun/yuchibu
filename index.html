@@ -632,6 +632,7 @@
           ],
           notices: [],
           boardPosts: [],
+          mokjangDiaries: [],
           prayers: [
             {
               id: 'p_demo_1',
@@ -680,6 +681,8 @@
       const state = {
         activeTab: 'attendance',
         attendanceSubTab: 'child',
+        diaryFilterMokjang: '전체',
+        prayerFilterMokjang: '전체',
         boardFilterCategory: '전체',
         boardSearch: '',
         childDate: getLatestSundayStr(),
@@ -718,6 +721,7 @@
             const defs = createDefaultData();
             state.data = Object.assign(defs, parsed);
             if (!Array.isArray(state.data.boardPosts)) state.data.boardPosts = [];
+            if (!Array.isArray(state.data.mokjangDiaries)) state.data.mokjangDiaries = [];
             if (!Array.isArray(state.data.accounts) || state.data.accounts.length === 0) {
               state.data.accounts = defs.accounts;
             }
@@ -1451,7 +1455,7 @@
       async function pullAllFromFirestore() {
         if (!state.firebase.connected || !state.firebase.db) return;
         const db = state.firebase.db;
-        const [cSnap, tSnap, wSnap, aSnap, pSnap, nSnap, bpSnap, caSnap, taSnap, canSnap, tanSnap, cvSnap, uSnap, sDoc] = await Promise.all([
+        const [cSnap, tSnap, wSnap, aSnap, pSnap, nSnap, bpSnap, mdSnap, caSnap, taSnap, canSnap, tanSnap, cvSnap, uSnap, sDoc] = await Promise.all([
           db.collection('children').get(),
           db.collection('teachers').get(),
           db.collection('weeklyPlans').get(),
@@ -1459,6 +1463,7 @@
           db.collection('prayers').get(),
           db.collection('notices').get(),
           db.collection('boardPosts').get(),
+          db.collection('mokjangDiaries').get(),
           db.collection('childAttendance').get(),
           db.collection('teacherAttendance').get(),
           db.collection('childAttendanceNotes').get(),
@@ -1475,6 +1480,7 @@
         const prayers = pSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const notices = nSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const boardPosts = bpSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const mokjangDiaries = mdSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const accounts = uSnap.docs.length > 0 ? uSnap.docs.map(d => ({ id: d.id, ...d.data() })) : (state.data.accounts || defs.accounts);
         const appSettings = sDoc.exists ? sDoc.data() : (state.data.appSettings || defs.appSettings);
         const childAttendance = {};
@@ -1488,7 +1494,7 @@
         const teacherAttendanceNotes = {};
         tanSnap.docs.forEach(d => { teacherAttendanceNotes[d.id] = d.data() || {}; });
 
-        state.data = { children, teachers, weeklyPlans, annualPlans, prayers, notices, boardPosts, childAttendance, teacherAttendance, childAttendanceNotes, teacherAttendanceNotes, childVisitors, accounts, appSettings };
+        state.data = { children, teachers, weeklyPlans, annualPlans, prayers, notices, boardPosts, mokjangDiaries, childAttendance, teacherAttendance, childAttendanceNotes, teacherAttendanceNotes, childVisitors, accounts, appSettings };
         if (state.currentUser) {
           state.currentUser = state.data.accounts.find(a => a.id === state.currentUser.id) || state.currentUser;
         }
@@ -1507,6 +1513,7 @@
         state.data.annualPlans.forEach(a => tasks.push(syncDoc('annualPlans', a.id, a)));
         (state.data.prayers || []).forEach(p => tasks.push(syncDoc('prayers', p.id, p)));
         (state.data.boardPosts || []).forEach(b => tasks.push(syncDoc('boardPosts', b.id, b)));
+        (state.data.mokjangDiaries || []).forEach(md => tasks.push(syncDoc('mokjangDiaries', md.id, md)));
         (state.data.accounts || []).forEach(u => tasks.push(syncDoc('accounts', u.id, u)));
         if (state.data.appSettings) tasks.push(syncDoc('appSettings', 'config', state.data.appSettings));
         Object.entries(state.data.childAttendance).forEach(([date, map]) => {
@@ -1982,8 +1989,304 @@
         return (a.name || '').localeCompare(b.name || '', 'ko');
       }
 
+      function getMokjangListForApp() {
+        const set = new Set();
+        (state.data.children || []).forEach(c => {
+          const m = String(c.mokjang || '').trim();
+          if (m && !isLongAbsentMokjang(m)) set.add(m);
+        });
+        (state.data.teachers || []).forEach(t => {
+          const m = String(t.mokjang || '').trim();
+          if (m && !isLongAbsentMokjang(m)) set.add(m);
+        });
+        (state.data.mokjangDiaries || []).forEach(d => {
+          const m = String(d.mokjang || '').trim();
+          if (m && !isLongAbsentMokjang(m)) set.add(m);
+        });
+        (state.data.prayers || []).forEach(p => {
+          const m = String(p.mokjang || '').trim();
+          if (m && !isLongAbsentMokjang(m)) set.add(m);
+        });
+        return Array.from(set).sort((a, b) => a.localeCompare(b, 'ko'));
+      }
+
+      function getMyAssignedMokjang() {
+        if (!state.currentUser) return '';
+        const myName = String(state.currentUser.name || '').trim();
+        if (!myName) return '';
+        const me = (state.data.teachers || []).find(t => String(t.name || '').trim() === myName);
+        return me ? String(me.mokjang || '').trim() : '';
+      }
+
+      function canManageMokjangDiary(diary) {
+        if (isAdmin()) return true;
+        if (!diary || !state.currentUser) return false;
+        if (diary.authorId && state.currentUser.id && diary.authorId === state.currentUser.id) return true;
+        const myMokjang = getMyAssignedMokjang();
+        const dMokjang = String(diary.mokjang || '').trim();
+        return Boolean(myMokjang && dMokjang && myMokjang === dMokjang);
+      }
+
+      function renderAttendanceSubToggleHtml(activeSub) {
+        const diaryCnt = Array.isArray(state.data.mokjangDiaries) ? state.data.mokjangDiaries.length : 0;
+        const labelTxt = activeSub === 'child' ? '메인 출석' : (activeSub === 'teacher' ? '교사 출석' : '주일 모임 기록');
+        return `
+          <div class="flex items-center justify-between gap-2 mb-3">
+            <div class="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-sm">
+              <button type="button" data-att-sub="child" class="tap-btn px-3 py-1.5 rounded-lg text-xs font-bold ${activeSub === 'child' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'}">
+                아이들 (${state.data.children.length})
+              </button>
+              <button type="button" data-att-sub="teacher" class="tap-btn px-3 py-1.5 rounded-lg text-xs font-bold ${activeSub === 'teacher' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'}">
+                선생님 (${state.data.teachers.length})
+              </button>
+              <button type="button" data-att-sub="diary" class="tap-btn px-3 py-1.5 rounded-lg text-xs font-bold ${activeSub === 'diary' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-50'}">
+                목장일지${diaryCnt > 0 ? ` (${diaryCnt})` : ''}
+              </button>
+            </div>
+            <span class="hidden sm:inline text-[11px] font-medium text-slate-400">${labelTxt}</span>
+          </div>
+        `;
+      }
+
+      function bindAttendanceSubToggle(container) {
+        container.querySelectorAll('[data-att-sub]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const nextSub = btn.dataset.attSub;
+            if (state.attendanceSubTab === nextSub) return;
+            state.attendanceSubTab = nextSub;
+            renderAttendanceSection(nextSub);
+            if (window.lucide) window.lucide.createIcons();
+          });
+        });
+      }
+
+      function renderMokjangDiary() {
+        const container = document.getElementById('view-attendance');
+        if (!container) return;
+        if (!Array.isArray(state.data.mokjangDiaries)) state.data.mokjangDiaries = [];
+        const mokjangList = getMokjangListForApp();
+        const activeMokjang = state.diaryFilterMokjang || '전체';
+        const filterChips = ['전체', ...mokjangList];
+
+        const diaries = state.data.mokjangDiaries
+          .filter(d => activeMokjang === '전체' || String(d.mokjang || '').trim() === activeMokjang)
+          .slice()
+          .sort((a, b) => {
+            const dc = String(b.date || '').localeCompare(String(a.date || ''));
+            if (dc !== 0) return dc;
+            return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+          });
+
+        // 얼굴 테두리 할 일이 있는 아이들 요약 (심방·전달사항 연동)
+        const todoChildren = (state.data.children || [])
+          .filter(c => Array.isArray(c.todos) && c.todos.length > 0)
+          .filter(c => activeMokjang === '전체' || String(c.mokjang || '').trim() === activeMokjang);
+
+        container.innerHTML = `
+          ${renderAttendanceSubToggleHtml('diary')}
+
+          <div class="flex items-center justify-between gap-2 mb-2.5">
+            <div>
+              <h2 class="text-base font-bold text-slate-900">목장 모임 일지</h2>
+              <p class="text-[11px] text-slate-500 mt-0.5">주일 모임 분위기·다음 주 기억할 것·기도제목을 남겨요</p>
+            </div>
+            <button type="button" id="btnAddDiary" class="tap-btn inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm shrink-0">
+              <i data-lucide="plus" class="w-4 h-4"></i>
+              <span>일지 쓰기</span>
+            </button>
+          </div>
+
+          <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 mb-3">
+            ${filterChips.map(m => {
+              const active = activeMokjang === m;
+              return `<button type="button" data-diary-mokjang="${escapeHtml(m)}" class="tap-btn shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border ${active ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">${escapeHtml(m)}</button>`;
+            }).join('')}
+          </div>
+
+          ${todoChildren.length > 0 ? `
+            <div class="mb-3 p-3 rounded-2xl bg-amber-50/80 border border-amber-200/80">
+              <div class="text-[11px] font-bold text-amber-900 mb-1.5">챙길 아이들 (${todoChildren.length}명) · 눌러서 확인·완료</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${todoChildren.map(c => `
+                  <button type="button" data-diary-todo-child="${escapeHtml(c.id)}" class="tap-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-amber-300 text-xs font-bold text-slate-800 hover:bg-amber-100/60">
+                    <span>${escapeHtml(c.name)}</span>
+                    ${c.mokjang ? `<span class="text-[10px] font-medium text-amber-700">${escapeHtml(c.mokjang)}</span>` : ''}
+                    <span class="min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center">${c.todos.length}</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="space-y-2.5">
+            ${diaries.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-dashed border-slate-300 py-10 text-center">
+                <p class="text-sm font-bold text-slate-700">아직 작성된 목장일지가 없어요</p>
+                <p class="text-xs text-slate-400 mt-1">상단 <strong>일지 쓰기</strong> 버튼으로 주일 모임 기록을 남겨보세요.</p>
+              </div>
+            ` : diaries.map(d => {
+              const canEdit = canManageMokjangDiary(d);
+              return `
+                <article class="bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm space-y-2.5">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/80">${escapeHtml(d.mokjang || '전체')}</span>
+                      <span class="text-xs font-bold text-slate-800">${escapeHtml(d.date || '')}</span>
+                      <span class="text-[11px] text-slate-400">· ${escapeHtml(d.authorName || '교사')}</span>
+                    </div>
+                    ${canEdit ? `
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button type="button" data-edit-diary="${escapeHtml(d.id)}" class="tap-btn p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100" aria-label="수정">
+                          <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+                        </button>
+                        <button type="button" data-del-diary="${escapeHtml(d.id)}" class="tap-btn p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50" aria-label="삭제">
+                          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                        </button>
+                      </div>
+                    ` : ''}
+                  </div>
+                  <p class="text-sm text-slate-800 whitespace-pre-line leading-relaxed">${escapeHtml(d.content || '')}</p>
+                  ${d.nextNote ? `
+                    <div class="px-3 py-2 rounded-xl bg-amber-50/80 border border-amber-200/70 text-xs text-amber-950 whitespace-pre-line">
+                      <span class="font-bold text-amber-800">다음 주 기억할 것:</span> ${escapeHtml(d.nextNote)}
+                    </div>
+                  ` : ''}
+                  ${d.prayer ? `
+                    <div class="px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200/70 text-xs text-emerald-950 whitespace-pre-line">
+                      <span class="font-bold text-emerald-800">기도제목:</span> ${escapeHtml(d.prayer)}
+                    </div>
+                  ` : ''}
+                </article>
+              `;
+            }).join('')}
+          </div>
+        `;
+
+        bindAttendanceSubToggle(container);
+        container.querySelector('#btnAddDiary').addEventListener('click', () => openMokjangDiaryModal(null));
+        container.querySelectorAll('[data-diary-mokjang]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.diaryFilterMokjang = btn.dataset.diaryMokjang;
+            renderMokjangDiary();
+            if (window.lucide) window.lucide.createIcons();
+          });
+        });
+        container.querySelectorAll('[data-diary-todo-child]').forEach(btn => {
+          btn.addEventListener('click', () => openChildTodoModal(btn.dataset.diaryTodoChild));
+        });
+        container.querySelectorAll('[data-edit-diary]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const target = (state.data.mokjangDiaries || []).find(x => x.id === btn.dataset.editDiary);
+            if (target) openMokjangDiaryModal(target);
+          });
+        });
+        container.querySelectorAll('[data-del-diary]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const target = (state.data.mokjangDiaries || []).find(x => x.id === btn.dataset.delDiary);
+            if (!target) return;
+            if (!canManageMokjangDiary(target)) {
+              showToast('해당 목장 선생님·작성자·관리자만 삭제할 수 있습니다.');
+              return;
+            }
+            openConfirmModal('목장일지 삭제', `${target.date || ''} ${target.mokjang || ''} 일지를 삭제하시겠습니까?`, async () => {
+              state.data.mokjangDiaries = (state.data.mokjangDiaries || []).filter(x => x.id !== target.id);
+              saveLocalData();
+              await deleteRemoteDoc('mokjangDiaries', target.id);
+              renderMokjangDiary();
+              if (window.lucide) window.lucide.createIcons();
+              logActivity('delete', '목장일지', '일지 삭제', `${target.date} ${target.mokjang}`);
+              showToast('목장일지가 삭제되었습니다.');
+            });
+          });
+        });
+      }
+
+      function openMokjangDiaryModal(existing) {
+        if (existing && !canManageMokjangDiary(existing)) {
+          showToast('해당 목장 선생님·작성자·관리자만 수정할 수 있습니다.');
+          return;
+        }
+        const mokjangList = getMokjangListForApp();
+        const myMokjang = getMyAssignedMokjang();
+        const defaultMokjang = existing?.mokjang || (state.diaryFilterMokjang !== '전체' ? state.diaryFilterMokjang : myMokjang) || mokjangList[0] || '';
+        const html = `
+          <form id="mokjangDiaryForm" class="space-y-3">
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">날짜</label>
+                <input type="date" name="dDate" required value="${escapeHtml(existing?.date || getLatestSundayStr())}" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm bg-white" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">목장 *</label>
+                <select name="dMokjang" required class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm bg-white">
+                  ${mokjangList.map(m => `<option value="${escapeHtml(m)}" ${defaultMokjang === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                  ${(!mokjangList.includes(defaultMokjang) && defaultMokjang) ? `<option value="${escapeHtml(defaultMokjang)}" selected>${escapeHtml(defaultMokjang)}</option>` : ''}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">오늘 분위기 / 나눈 이야기 *</label>
+              <textarea name="dContent" required rows="4" placeholder="예: 새 친구와 잘 어울렸고, 찬양 시간에 모두 적극적으로 참여했어요." class="w-full p-3 rounded-xl border border-slate-200 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500">${escapeHtml(existing?.content || '')}</textarea>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">다음 주 기억할 것 <span class="text-slate-400 font-normal">(선택)</span></label>
+              <textarea name="dNext" rows="2" placeholder="예: 결석한 친구 안부 연락, 생일 축하 준비" class="w-full p-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500">${escapeHtml(existing?.nextNote || '')}</textarea>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">우리 목장 기도제목 <span class="text-slate-400 font-normal">(선택)</span></label>
+              <textarea name="dPrayer" rows="2" placeholder="예: 아이들 건강, 가정 평안을 위해" class="w-full p-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">${escapeHtml(existing?.prayer || '')}</textarea>
+            </div>
+            <div class="flex justify-end gap-2 pt-1">
+              <button type="button" id="btnCancelDiary" class="tap-btn px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">취소</button>
+              <button type="submit" class="tap-btn px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">${existing ? '수정 저장' : '일지 저장'}</button>
+            </div>
+          </form>
+        `;
+        openModal(existing ? '목장일지 수정' : '목장일지 쓰기', html);
+        document.getElementById('btnCancelDiary').addEventListener('click', () => closeModal());
+        document.getElementById('mokjangDiaryForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const date = String(fd.get('dDate') || '').trim() || getLatestSundayStr();
+          const mokjang = String(fd.get('dMokjang') || '').trim();
+          const content = String(fd.get('dContent') || '').trim();
+          const nextNote = String(fd.get('dNext') || '').trim();
+          const prayer = String(fd.get('dPrayer') || '').trim();
+          if (!content) return;
+          if (!Array.isArray(state.data.mokjangDiaries)) state.data.mokjangDiaries = [];
+          const rec = {
+            id: existing ? existing.id : uid('md'),
+            date,
+            mokjang,
+            content,
+            nextNote,
+            prayer,
+            authorId: existing?.authorId || (state.currentUser ? state.currentUser.id : ''),
+            authorName: existing?.authorName || (state.currentUser ? (state.currentUser.name || '교사') : '교사'),
+            createdAt: existing?.createdAt || new Date().toISOString()
+          };
+          if (existing) {
+            const idx = state.data.mokjangDiaries.findIndex(x => x.id === existing.id);
+            if (idx >= 0) state.data.mokjangDiaries[idx] = rec;
+          } else {
+            state.data.mokjangDiaries.unshift(rec);
+          }
+          saveLocalData();
+          await syncDoc('mokjangDiaries', rec.id, rec);
+          closeModal();
+          renderMokjangDiary();
+          if (window.lucide) window.lucide.createIcons();
+          logActivity(existing ? 'update' : 'create', '목장일지', existing ? '일지 수정' : '일지 작성', `${date} ${mokjang}`);
+          showToast(existing ? '목장일지가 수정되었습니다.' : '목장일지가 저장되었습니다.');
+        });
+      }
+
       function renderAttendanceSection(type) {
         type = type || state.attendanceSubTab || 'child';
+        if (type === 'diary') {
+          renderMokjangDiary();
+          return;
+        }
         const isChild = type === 'child';
         const container = document.getElementById('view-attendance');
         if (!container) return;
@@ -2030,18 +2333,8 @@
         const filterLabel = isChild ? '소속목장' : '역할';
 
         container.innerHTML = `
-          <!-- 출석 대상 전환 (아이들 기본) -->
-          <div class="flex items-center justify-between gap-2 mb-3">
-            <div class="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-sm">
-              <button type="button" data-att-sub="child" class="tap-btn px-4 py-1.5 rounded-lg text-xs font-bold ${isChild ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'}">
-                아이들 (${state.data.children.length})
-              </button>
-              <button type="button" data-att-sub="teacher" class="tap-btn px-4 py-1.5 rounded-lg text-xs font-bold ${!isChild ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'}">
-                선생님 (${state.data.teachers.length})
-              </button>
-            </div>
-            <span class="text-[11px] font-medium text-slate-400">${isChild ? '메인 출석' : '교사 출석'}</span>
-          </div>
+          <!-- 출석 대상 전환 (아이들 기본 / 선생님 / 목장일지) -->
+          ${renderAttendanceSubToggleHtml(type)}
 
           <!-- 날짜 선택 바 -->
           <div class="bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm mb-3">
@@ -4844,10 +5137,13 @@
         if (!container) return;
         const list = state.data.prayers || [];
 
+        const prayerMokjangOpts = ['전체', ...getMokjangListForApp()];
+        const activePrayerMokjang = prayerMokjangOpts.includes(state.prayerFilterMokjang) ? state.prayerFilterMokjang : '전체';
         const filtered = list.filter(p => {
           const matchType = state.prayerFilterType === 'all' || p.targetType === state.prayerFilterType;
           const matchStatus = state.prayerFilterStatus === 'all' || (p.status || 'praying') === state.prayerFilterStatus;
-          return matchType && matchStatus;
+          const matchMokjang = activePrayerMokjang === '전체' || String(p.mokjang || '').trim() === activePrayerMokjang;
+          return matchType && matchStatus && matchMokjang;
         }).sort((a, b) => {
           const sa = (a.status || 'praying') === 'praying' ? 0 : 1;
           const sb = (b.status || 'praying') === 'praying' ? 0 : 1;
@@ -4905,6 +5201,15 @@
             </div>
           </div>
 
+          ${prayerMokjangOpts.length > 1 ? `
+            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 mb-3">
+              ${prayerMokjangOpts.map(m => {
+                const active = activePrayerMokjang === m;
+                return `<button type="button" data-prayer-mokjang="${escapeHtml(m)}" class="tap-btn shrink-0 px-3 py-1 rounded-full text-[11px] font-semibold border ${active ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">${escapeHtml(m === '전체' ? '전체 목장' : m)}</button>`;
+              }).join('')}
+            </div>
+          ` : ''}
+
           <div class="space-y-2.5">
             ${filtered.length === 0 ? `
               <div class="bg-white rounded-2xl border border-dashed border-slate-300 py-10 text-center text-sm text-slate-500">
@@ -4919,6 +5224,7 @@
                   <div class="flex items-start justify-between gap-2">
                     <div class="flex items-center gap-1.5 flex-wrap">
                       ${typeBadge(p.targetType)}
+                      ${p.mokjang ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/70">${escapeHtml(p.mokjang)}</span>` : ''}
                       <span class="text-sm font-bold text-slate-900">${escapeHtml(p.targetName || '유치부 공통')}</span>
                       <span class="text-[11px] text-slate-400">${escapeHtml(p.date || '')}</span>
                     </div>
@@ -4944,6 +5250,14 @@
         container.querySelectorAll('[data-prayer-type]').forEach(btn => {
           btn.addEventListener('click', () => {
             state.prayerFilterType = btn.dataset.prayerType;
+            renderPrayers();
+            if (window.lucide) window.lucide.createIcons();
+          });
+        });
+
+        container.querySelectorAll('[data-prayer-mokjang]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.prayerFilterMokjang = btn.dataset.prayerMokjang;
             renderPrayers();
             if (window.lucide) window.lucide.createIcons();
           });
@@ -5039,10 +5353,22 @@
               </div>
             </div>
 
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">대상 이름</label>
-              <input type="text" name="targetName" id="prayerTargetName" list="prayerTargetOptions" value="${escapeHtml(existing?.targetName || '')}" placeholder="선택하거나 직접 입력" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
-              <datalist id="prayerTargetOptions"></datalist>
+            <div class="grid grid-cols-3 gap-2.5">
+              <div class="col-span-2">
+                <label class="block text-xs font-semibold text-slate-700 mb-1">대상 이름</label>
+                <input type="text" name="targetName" id="prayerTargetName" list="prayerTargetOptions" value="${escapeHtml(existing?.targetName || '')}" placeholder="선택하거나 직접 입력" class="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500" />
+                <datalist id="prayerTargetOptions"></datalist>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1">목장 <span class="text-slate-400 font-normal">(선택)</span></label>
+                <select name="mokjang" id="prayerMokjangSelect" class="w-full h-10 px-2.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500">
+                  <option value="">전체/없음</option>
+                  ${getMokjangListForApp().map(m => {
+                    const sel = (existing ? (existing.mokjang || '') : (state.prayerFilterMokjang !== '전체' ? state.prayerFilterMokjang : getMyAssignedMokjang())) === m;
+                    return `<option value="${escapeHtml(m)}" ${sel ? 'selected' : ''}>${escapeHtml(m)}</option>`;
+                  }).join('')}
+                </select>
+              </div>
             </div>
 
             <div>
@@ -5108,6 +5434,7 @@
             id: existing ? existing.id : uid('p'),
             targetType: String(fd.get('targetType') || 'child'),
             targetName: String(fd.get('targetName') || '').trim() || '유치부 공통',
+            mokjang: String(fd.get('mokjang') || '').trim(),
             date: normalizeDateStr(fd.get('date') || '') || getTodayStr(),
             content,
             status: String(fd.get('status') || 'praying'),
