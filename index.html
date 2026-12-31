@@ -40,6 +40,72 @@
       to { opacity: 1; transform: translate(-50%, 0); }
     }
     .toast-in { animation: toastIn 0.2s ease-out; }
+    #printSheetArea { display: none; }
+    @media print {
+      body { background: #fff !important; color: #0f172a !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      body > *:not(#printSheetArea) { display: none !important; }
+      #printSheetArea {
+        display: block !important;
+        width: 100%;
+        padding: 0;
+        margin: 0;
+        font-family: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+      }
+      #printSheetArea .a4-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+        border-bottom: 2px solid #1e3a5f;
+        padding-bottom: 6px;
+        margin-bottom: 10px;
+      }
+      #printSheetArea .a4-title { font-size: 16pt; font-weight: 800; color: #1e3a5f; margin: 0; }
+      #printSheetArea .a4-meta { font-size: 8.5pt; color: #475569; text-align: right; line-height: 1.4; }
+      #printSheetArea table.a4-table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: auto;
+        font-size: 8.5pt;
+      }
+      #printSheetArea table.a4-table.compact { font-size: 7.2pt; }
+      #printSheetArea table.a4-table.ultra { font-size: 6.4pt; }
+      #printSheetArea table.a4-table thead { display: table-header-group; }
+      #printSheetArea table.a4-table tr { page-break-inside: avoid; break-inside: avoid; }
+      #printSheetArea table.a4-table th {
+        background: #1e3a5f !important;
+        color: #fff !important;
+        font-weight: 700;
+        padding: 4px 3px;
+        border: 0.6pt solid #1e3a5f;
+        text-align: center;
+        white-space: nowrap;
+      }
+      #printSheetArea table.a4-table td {
+        padding: 3px 3px;
+        border: 0.6pt solid #cbd5e1;
+        vertical-align: middle;
+        text-align: center;
+        word-break: keep-all;
+      }
+      #printSheetArea table.a4-table td.left { text-align: left; }
+      #printSheetArea table.a4-table tr.alt td { background: #f8fafc !important; }
+      #printSheetArea table.a4-table tr.group-sep td { border-top: 1.4pt solid #1e3a5f; }
+      #printSheetArea table.a4-table td.mk-cell {
+        background: #f1f5f9 !important;
+        font-weight: 700;
+        color: #0f172a;
+        font-size: 7.8pt;
+        line-height: 1.3;
+        white-space: pre-line;
+      }
+      #printSheetArea .a4-footer {
+        margin-top: 8px;
+        font-size: 7.5pt;
+        color: #64748b;
+        display: flex;
+        justify-content: space-between;
+      }
+    }
   </style>
 </head>
 <body class="min-h-screen antialiased">
@@ -2848,6 +2914,11 @@
               </button>
             </div>
             <div class="flex items-center gap-1.5 flex-wrap">
+              ${isAdmin() ? `<button type="button" id="btnPrintRosterA4" class="tap-btn flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-sm">
+                <i data-lucide="printer" class="w-4 h-4 text-slate-600"></i>
+                <span class="hidden sm:inline">A4 인쇄</span>
+                <span class="sm:hidden">인쇄</span>
+              </button>` : ''}
               ${isAdmin() ? `<button type="button" id="btnExportRosterExcel" class="tap-btn flex items-center gap-1 px-2.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold shadow-sm">
                 <i data-lucide="download" class="w-4 h-4"></i>
                 <span class="hidden sm:inline">명부 엑셀</span>
@@ -3029,6 +3100,10 @@
           applyRosterSearch(e.target.value);
         });
 
+        const btnPrintRoster = container.querySelector('#btnPrintRosterA4');
+        if (btnPrintRoster) {
+          btnPrintRoster.addEventListener('click', () => printRosterA4(isChild ? 'child' : 'teacher'));
+        }
         const btnExportRoster = container.querySelector('#btnExportRosterExcel');
         if (btnExportRoster) {
           btnExportRoster.addEventListener('click', () => {
@@ -3169,6 +3244,320 @@
           }
         });
         return result;
+      }
+
+      function triggerA4Print(innerHtml, orientation) {
+        const area = document.getElementById('printSheetArea');
+        const styleEl = document.getElementById('printPageStyle');
+        if (!area || !styleEl) {
+          showToast('인쇄 영역을 준비하지 못했습니다.');
+          return;
+        }
+        const orient = orientation === 'landscape' ? 'landscape' : 'portrait';
+        styleEl.textContent = `@media print { @page { size: A4 ${orient}; margin: 9mm; } }`;
+        area.innerHTML = innerHtml;
+        setTimeout(() => {
+          try {
+            window.print();
+          } catch (err) {
+            console.error(err);
+            showToast('이 환경에서는 브라우저 인쇄 창이 열리지 않을 수 있습니다.');
+          }
+        }, 80);
+      }
+
+      function getMokjangTeachersLabel(mokjangName) {
+        if (!mokjangName || mokjangName === '미지정' || isLongAbsentMokjang(mokjangName)) return '';
+        return (state.data.teachers || [])
+          .filter(t => String(t.mokjang || '').trim() === String(mokjangName).trim())
+          .map(t => t.name)
+          .filter(Boolean)
+          .join(', ');
+      }
+
+      function printRosterA4(type) {
+        if (!requireAdmin()) return;
+        const isChild = type === 'child';
+        const list = isChild ? (state.data.children || []) : (state.data.teachers || []);
+        if (!list.length) {
+          showToast('출력할 명단이 없습니다.');
+          return;
+        }
+        const todayStr = getTodayStr();
+        const yearNow = new Date().getFullYear();
+
+        if (isChild) {
+          const groupMap = new Map();
+          list.forEach(c => {
+            const g = String(c.mokjang || '').trim() || '미지정';
+            if (!groupMap.has(g)) groupMap.set(g, []);
+            groupMap.get(g).push(c);
+          });
+          const groupNames = Array.from(groupMap.keys()).sort((a, b) => {
+            const la = isLongAbsentMokjang(a) ? 1 : 0;
+            const lb = isLongAbsentMokjang(b) ? 1 : 0;
+            if (la !== lb) return la - lb;
+            if (a === '미지정') return 1;
+            if (b === '미지정') return -1;
+            return a.localeCompare(b, 'ko');
+          });
+          let rowsHtml = '';
+          let seq = 1;
+          groupNames.forEach((gName, gIdx) => {
+            const members = groupMap.get(gName).slice().sort((a, b) => {
+              const aa = calcAgeNum(a.birthDate);
+              const ab = calcAgeNum(b.birthDate);
+              if (aa !== ab) return aa - ab;
+              return (a.name || '').localeCompare(b.name || '', 'ko');
+            });
+            const tLabel = getMokjangTeachersLabel(gName);
+            const mkText = tLabel ? `${gName}\n(${tLabel})` : gName;
+            members.forEach((c, idx) => {
+              const sepCls = (idx === 0 && gIdx > 0) ? ' group-sep' : '';
+              const altCls = (seq % 2 === 0) ? ' alt' : '';
+              const birthShort = (c.birthDate || '').replace(/^20(\d{2})-(\d{2})-(\d{2})$/, '$1.$2.$3');
+              rowsHtml += `
+                <tr class="${sepCls}${altCls}">
+                  <td>${seq}</td>
+                  ${idx === 0 ? `<td class="mk-cell" rowspan="${members.length}">${escapeHtml(mkText)}</td>` : ''}
+                  <td style="font-weight:700;">${escapeHtml(c.name || '')}</td>
+                  <td>${escapeHtml(calcAgeLabel(c.birthDate) || '')}</td>
+                  <td>${escapeHtml(c.gender || '')}</td>
+                  <td>${escapeHtml(birthShort)}</td>
+                  <td>${escapeHtml(getMotherPhone(c) || '')}</td>
+                  <td>${escapeHtml(getFatherPhone(c) || '')}</td>
+                  <td>${escapeHtml(c.baptized || '')}</td>
+                  <td class="left">${escapeHtml(c.notes || '')}</td>
+                </tr>
+              `;
+              seq++;
+            });
+          });
+          const html = `
+            <div class="a4-head">
+              <div>
+                <h1 class="a4-title">${yearNow}년 유치부 아이들 명부</h1>
+              </div>
+              <div class="a4-meta">
+                총 인원: <strong>${list.length}명</strong> (장기결석 맨 아래)<br/>
+                출력일: ${escapeHtml(todayStr)}
+              </div>
+            </div>
+            <table class="a4-table">
+              <thead>
+                <tr>
+                  <th style="width:28px;">번호</th>
+                  <th style="width:74px;">목장 (담당)</th>
+                  <th style="width:52px;">이름</th>
+                  <th style="width:36px;">나이</th>
+                  <th style="width:28px;">성별</th>
+                  <th style="width:58px;">생년월일</th>
+                  <th style="width:82px;">어머니 연락처</th>
+                  <th style="width:82px;">아버지 연락처</th>
+                  <th style="width:46px;">세례</th>
+                  <th>특이사항</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+            <div class="a4-footer">
+              <span>유치부 통합관리 · A4 세로 인쇄용</span>
+              <span>총 ${list.length}명</span>
+            </div>
+          `;
+          triggerA4Print(html, 'portrait');
+        } else {
+          const sorted = list.slice().sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko'));
+          const rowsHtml = sorted.map((t, idx) => {
+            const altCls = (idx % 2 === 1) ? ' alt' : '';
+            const birthTxt = formatTeacherBirthForViewer(t.birthDate);
+            return `
+              <tr class="${altCls}">
+                <td>${idx + 1}</td>
+                <td style="font-weight:700;">${escapeHtml(t.name || '')}</td>
+                <td>${escapeHtml(t.role || '교사')}</td>
+                <td>${escapeHtml(t.mokjang || '')}</td>
+                <td>${escapeHtml(t.phone || '')}</td>
+                <td>${escapeHtml(birthTxt)}</td>
+                <td>${t.birthDate ? (t.birthType === 'lunar' ? '음력' : '양력') : ''}</td>
+                <td class="left">${escapeHtml(t.notes || '')}</td>
+              </tr>
+            `;
+          }).join('');
+          const html = `
+            <div class="a4-head">
+              <div>
+                <h1 class="a4-title">${yearNow}년 유치부 선생님 명부</h1>
+              </div>
+              <div class="a4-meta">
+                총 인원: <strong>${list.length}명</strong><br/>
+                출력일: ${escapeHtml(todayStr)}
+              </div>
+            </div>
+            <table class="a4-table">
+              <thead>
+                <tr>
+                  <th style="width:32px;">번호</th>
+                  <th style="width:62px;">이름</th>
+                  <th style="width:72px;">역할</th>
+                  <th style="width:72px;">담당 목장</th>
+                  <th style="width:94px;">연락처</th>
+                  <th style="width:78px;">생일</th>
+                  <th style="width:42px;">양/음</th>
+                  <th>특이사항</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+            <div class="a4-footer">
+              <span>유치부 통합관리 · A4 세로 인쇄용</span>
+              <span>총 ${list.length}명</span>
+            </div>
+          `;
+          triggerA4Print(html, 'portrait');
+        }
+        logActivity('export', isChild ? '아이들' : '선생님', '명부 A4 인쇄', `${list.length}명`);
+      }
+
+      function printAttendanceA4(type, year, activeMokjang, yearDates, members, attRoot) {
+        if (!requireAdmin()) return;
+        const isChild = type === 'child';
+        if (!members.length) {
+          showToast('출력할 인원이 없습니다.');
+          return;
+        }
+        const todayStr = getTodayStr();
+        const dateHeaders = yearDates.map(d => {
+          const [, mm, dd] = String(d).split('-');
+          return `${Number(mm)}/${Number(dd)}`;
+        });
+        const densityCls = yearDates.length >= 16 ? 'ultra' : (yearDates.length >= 9 ? 'compact' : '');
+        const groupLabel = isChild
+          ? (activeMokjang === '전체' ? '전체 목장' : activeMokjang)
+          : '선생님 전체';
+
+        let rowsHtml = '';
+        if (isChild) {
+          const groupMap = new Map();
+          members.forEach(m => {
+            const g = String(m.mokjang || '').trim() || '미지정';
+            if (!groupMap.has(g)) groupMap.set(g, []);
+            groupMap.get(g).push(m);
+          });
+          const groupNames = Array.from(groupMap.keys()).sort((a, b) => {
+            const la = isLongAbsentMokjang(a) ? 1 : 0;
+            const lb = isLongAbsentMokjang(b) ? 1 : 0;
+            if (la !== lb) return la - lb;
+            if (a === '미지정') return 1;
+            if (b === '미지정') return -1;
+            return a.localeCompare(b, 'ko');
+          });
+          let seq = 1;
+          groupNames.forEach((gName, gIdx) => {
+            const gMembers = groupMap.get(gName).slice().sort((a, b) => {
+              const aa = calcAgeNum(a.birthDate);
+              const ab = calcAgeNum(b.birthDate);
+              if (aa !== ab) return aa - ab;
+              return (a.name || '').localeCompare(b.name || '', 'ko');
+            });
+            const tLabel = getMokjangTeachersLabel(gName);
+            const mkText = tLabel ? `${gName}\n(${tLabel})` : gName;
+            gMembers.forEach((m, idx) => {
+              let pCnt = 0;
+              let aCnt = 0;
+              const dateCells = yearDates.map(d => {
+                const st = (attRoot[d] || {})[m.id];
+                if (st === 'present') { pCnt++; return '<td style="color:#047857;font-weight:700;">○</td>'; }
+                if (st === 'absent') { aCnt++; return '<td style="color:#e11d48;font-weight:700;">×</td>'; }
+                return '<td></td>';
+              }).join('');
+              const rate = (pCnt + aCnt) > 0 ? `${Math.round((pCnt / (pCnt + aCnt)) * 100)}%` : '-';
+              const phone = getMotherPhone(m) || getFatherPhone(m) || m.parentPhone || '';
+              const birthShort = (m.birthDate || '').replace(/^20(\d{2})-(\d{2})-(\d{2})$/, '$1.$2.$3');
+              const sepCls = (idx === 0 && gIdx > 0) ? ' group-sep' : '';
+              const altCls = (seq % 2 === 0) ? ' alt' : '';
+              rowsHtml += `
+                <tr class="${sepCls}${altCls}">
+                  <td>${seq}</td>
+                  ${idx === 0 ? `<td class="mk-cell" rowspan="${gMembers.length}">${escapeHtml(mkText)}</td>` : ''}
+                  <td>${escapeHtml(phone)}</td>
+                  <td>${escapeHtml(birthShort)}</td>
+                  <td style="font-weight:700;">${escapeHtml(m.name || '')}</td>
+                  <td>${escapeHtml(calcAgeLabel(m.birthDate) || '')}</td>
+                  <td>${escapeHtml(m.gender || '')}</td>
+                  ${dateCells}
+                  <td style="font-weight:700;color:#047857;">${pCnt}</td>
+                  <td style="color:#e11d48;">${aCnt}</td>
+                  <td style="font-weight:700;">${rate}</td>
+                </tr>
+              `;
+              seq++;
+            });
+          });
+        } else {
+          members.forEach((m, idx) => {
+            let pCnt = 0;
+            let aCnt = 0;
+            const dateCells = yearDates.map(d => {
+              const st = (attRoot[d] || {})[m.id];
+              if (st === 'present') { pCnt++; return '<td style="color:#047857;font-weight:700;">○</td>'; }
+              if (st === 'absent') { aCnt++; return '<td style="color:#e11d48;font-weight:700;">×</td>'; }
+              return '<td></td>';
+            }).join('');
+            const rate = (pCnt + aCnt) > 0 ? `${Math.round((pCnt / (pCnt + aCnt)) * 100)}%` : '-';
+            rowsHtml += `
+              <tr class="${idx % 2 === 1 ? 'alt' : ''}">
+                <td>${idx + 1}</td>
+                <td>${escapeHtml(m.mokjang || '')}</td>
+                <td>${escapeHtml(m.phone || '')}</td>
+                <td>${escapeHtml(formatTeacherBirthForViewer(m.birthDate))}</td>
+                <td style="font-weight:700;">${escapeHtml(m.name || '')}</td>
+                <td>${escapeHtml(m.role || '교사')}</td>
+                <td>-</td>
+                ${dateCells}
+                <td style="font-weight:700;color:#047857;">${pCnt}</td>
+                <td style="color:#e11d48;">${aCnt}</td>
+                <td style="font-weight:700;">${rate}</td>
+              </tr>
+            `;
+          });
+        }
+
+        const html = `
+          <div class="a4-head">
+            <div>
+              <h1 class="a4-title">${year}년 유치부 ${isChild ? '아이들' : '선생님'} 출석부 (${escapeHtml(groupLabel)})</h1>
+            </div>
+            <div class="a4-meta">
+              인원: <strong>${members.length}명</strong> · 기록일: <strong>${yearDates.length}일</strong><br/>
+              출력일: ${escapeHtml(todayStr)}
+            </div>
+          </div>
+          <table class="a4-table ${densityCls}">
+            <thead>
+              <tr>
+                <th>번호</th>
+                <th>목장</th>
+                <th>연락처</th>
+                <th>${isChild ? '생년월일' : '생일'}</th>
+                <th>이름</th>
+                <th>${isChild ? '나이' : '역할'}</th>
+                <th>성별</th>
+                ${dateHeaders.map(dh => `<th>${escapeHtml(dh)}</th>`).join('')}
+                <th>출석</th>
+                <th>결석</th>
+                <th>출석률</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+          <div class="a4-footer">
+            <span>유치부 통합관리 · A4 가로 인쇄용 (○ 출석 / × 결석)</span>
+            <span>총 ${members.length}명</span>
+          </div>
+        `;
+        triggerA4Print(html, 'landscape');
+        logActivity('export', '출석', `${year}년 ${groupLabel} 출석부 A4 인쇄`, `${members.length}명`);
       }
 
       async function exportRosterExcel(type) {
@@ -3644,10 +4033,16 @@
                   <button type="button" data-yr-mode="date" class="tap-btn px-2.5 py-1 rounded-lg text-[11px] font-bold ${mode === 'date' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500'}">날짜별</button>
                 </div>
               </div>
-              ${isAdmin() ? `<button type="button" id="btnExportYearlyXlsx" class="tap-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
-                <i data-lucide="download" class="w-4 h-4"></i>
-                <span>엑셀 내보내기 (.xlsx)</span>
-              </button>` : ''}
+              <div class="flex items-center gap-1.5 flex-wrap">
+                ${isAdmin() ? `<button type="button" id="btnPrintYearlyA4" class="tap-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-sm">
+                  <i data-lucide="printer" class="w-4 h-4"></i>
+                  <span>A4 인쇄</span>
+                </button>` : ''}
+                ${isAdmin() ? `<button type="button" id="btnExportYearlyXlsx" class="tap-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
+                  <i data-lucide="download" class="w-4 h-4"></i>
+                  <span>엑셀 내보내기 (.xlsx)</span>
+                </button>` : ''}
+              </div>
             </div>
 
             <!-- KPI 요약 -->
@@ -3775,6 +4170,12 @@
         });
         document.getElementById('btnCloseYearlyModal').addEventListener('click', () => closeModal());
 
+        const btnPrintYearly = document.getElementById('btnPrintYearlyA4');
+        if (btnPrintYearly) {
+          btnPrintYearly.addEventListener('click', () => {
+            printAttendanceA4(type, year, activeMokjang, yearDates, members, attRoot);
+          });
+        }
         const btnExportYearly = document.getElementById('btnExportYearlyXlsx');
         if (btnExportYearly) btnExportYearly.addEventListener('click', async () => {
           if (!requireAdmin()) return;
@@ -5835,6 +6236,40 @@
         return { key: 'active', label: '진행 중', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
       }
 
+      function isDateStr(s) {
+        return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '').trim());
+      }
+
+      function isDatePoll(poll) {
+        if (!poll || !Array.isArray(poll.options) || poll.options.length === 0) return false;
+        if (poll.inputType === 'date') return poll.options.every(isDateStr);
+        return poll.options.every(isDateStr);
+      }
+
+      function formatPollOptLabel(opt, poll) {
+        const s = String(opt || '').trim();
+        if (isDateStr(s)) {
+          const d = new Date(s + 'T00:00:00');
+          if (!isNaN(d.getTime())) {
+            const wd = ['일', '월', '화', '수', '목', '금', '토'][d.getDay()];
+            return `${d.getMonth() + 1}월 ${d.getDate()}일 (${wd})`;
+          }
+        }
+        return s;
+      }
+
+      function getPollCountdownText(poll) {
+        if (!poll || !poll.endDate) return '';
+        const st = getPollStatus(poll);
+        if (st.key !== 'active') return '';
+        const todayD = new Date(getTodayStr() + 'T00:00:00');
+        const endD = new Date(String(poll.endDate).trim() + 'T00:00:00');
+        if (isNaN(todayD.getTime()) || isNaN(endD.getTime())) return '';
+        const diffDays = Math.round((endD - todayD) / 86400000);
+        if (diffDays <= 0) return '오늘 투표가 종료돼요.';
+        return `${diffDays}일 후에 투표가 종료돼요.`;
+      }
+
       function canManageBoardItem(item) {
         if (isAdmin()) return true;
         if (!item || !state.currentUser) return false;
@@ -6070,11 +6505,12 @@
         const initEnd = exPoll?.endDate || addDaysStr(today, 7);
         const initMultiple = Boolean(exPoll?.multiple);
         const initAllowAdd = Boolean(exPoll?.allowAddOptions);
+        let pollInputType = (exPoll && isDatePoll(exPoll)) ? 'date' : (exPoll?.inputType === 'date' ? 'date' : 'text');
 
         const renderOptionRows = () => pollOptions.map((val, idx) => `
           <div class="flex items-center gap-1.5" data-poll-opt-row="${idx}">
             <span class="w-5 text-center text-[11px] font-bold text-slate-400 shrink-0">${idx + 1}</span>
-            <input type="text" data-poll-opt-input="${idx}" value="${escapeHtml(val)}" placeholder="항목 ${idx + 1}" class="flex-1 h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500" />
+            <input type="${pollInputType === 'date' ? 'date' : 'text'}" data-poll-opt-input="${idx}" value="${escapeHtml(pollInputType === 'date' && !isDateStr(val) ? '' : val)}" placeholder="항목 ${idx + 1}" class="flex-1 h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500" />
             ${pollOptions.length > 2 ? `<button type="button" data-poll-opt-del="${idx}" class="tap-btn p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 shrink-0" aria-label="항목 삭제"><i data-lucide="x" class="w-4 h-4"></i></button>` : ''}
           </div>
         `).join('');
@@ -6102,10 +6538,20 @@
 
             <!-- 투표 설정 영역 -->
             <div id="pollConfigArea" class="${initialCat === '투표' ? '' : 'hidden '}space-y-3 p-3.5 rounded-2xl bg-indigo-50/50 border border-indigo-200/80">
+              <div class="grid grid-cols-2 gap-1.5">
+                <label class="cursor-pointer">
+                  <input type="radio" name="pInputType" value="text" ${pollInputType !== 'date' ? 'checked' : ''} class="peer hidden" />
+                  <div class="text-center py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-600 peer-checked:bg-slate-900 peer-checked:text-white peer-checked:border-slate-900 transition">일반 항목</div>
+                </label>
+                <label class="cursor-pointer">
+                  <input type="radio" name="pInputType" value="date" ${pollInputType === 'date' ? 'checked' : ''} class="peer hidden" />
+                  <div class="text-center py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-600 peer-checked:bg-indigo-600 peer-checked:text-white peer-checked:border-indigo-600 transition">📅 날짜 투표 (캘린더)</div>
+                </label>
+              </div>
               <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-indigo-900">투표 항목 설정</span>
+                <span class="text-xs font-bold text-indigo-900" id="pollOptHeaderLabel">${pollInputType === 'date' ? '후보 날짜 설정' : '투표 항목 설정'}</span>
                 <button type="button" id="btnAddPollOpt" class="tap-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50">
-                  <i data-lucide="plus" class="w-3.5 h-3.5"></i> 항목 추가
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i> ${pollInputType === 'date' ? '날짜 추가' : '항목 추가'}
                 </button>
               </div>
               <div id="pollOptionsWrap" class="space-y-1.5">${renderOptionRows()}</div>
@@ -6181,6 +6627,18 @@
             });
           });
         };
+        document.querySelectorAll('#boardPostForm input[name="pInputType"]').forEach(r => {
+          r.addEventListener('change', () => {
+            syncOptInputs();
+            pollInputType = r.value === 'date' ? 'date' : 'text';
+            const hdr = document.getElementById('pollOptHeaderLabel');
+            const addBtn = document.getElementById('btnAddPollOpt');
+            if (hdr) hdr.textContent = pollInputType === 'date' ? '후보 날짜 설정' : '투표 항목 설정';
+            if (addBtn) addBtn.innerHTML = `<i data-lucide="plus" class="w-3.5 h-3.5"></i> ${pollInputType === 'date' ? '날짜 추가' : '항목 추가'}`;
+            refreshPollOptUI();
+          });
+        });
+
         document.getElementById('btnAddPollOpt').addEventListener('click', () => {
           syncOptInputs();
           if (pollOptions.length >= 12) {
@@ -6226,9 +6684,12 @@
           let pollObj = null;
           if (isPoll) {
             syncOptInputs();
-            const cleanOpts = pollOptions.map(s => String(s || '').trim()).filter(Boolean);
+            let cleanOpts = pollOptions.map(s => String(s || '').trim()).filter(Boolean);
+            if (pollInputType === 'date') {
+              cleanOpts = Array.from(new Set(cleanOpts.filter(isDateStr))).sort();
+            }
             if (cleanOpts.length < 2) {
-              showToast('투표 항목을 최소 2개 이상 입력해 주세요.');
+              showToast(pollInputType === 'date' ? '후보 날짜를 최소 2개 이상 선택해 주세요.' : '투표 항목을 최소 2개 이상 입력해 주세요.');
               return;
             }
             const startDate = String(fd.get('pStartDate') || '').trim();
@@ -6240,6 +6701,7 @@
             const multiple = fd.get('pMultiple') === 'multi';
             pollObj = {
               options: cleanOpts,
+              inputType: pollInputType,
               startDate,
               endDate,
               multiple,
@@ -6288,7 +6750,7 @@
         });
       }
 
-      function openBoardDetailModal(postId) {
+      function openBoardDetailModal(postId, viewOpts) {
         const post = (state.data.boardPosts || []).find(x => x.id === postId);
         if (!post) return;
         const myUid = state.currentUser ? state.currentUser.id : '';
@@ -6325,37 +6787,121 @@
           const notVotedNames = approvedAccounts.filter(a => !votedUidSet.has(a.id)).map(a => a.name || a.email || '교사');
           const periodTxt = (poll.startDate || poll.endDate) ? `${poll.startDate || '시작'} ~ ${poll.endDate || '상시'}` : '상시 진행';
           const canVote = st.key === 'active';
+          const countdownTxt = getPollCountdownText(poll);
+          const datePollFlag = isDatePoll(poll);
+          const firstOptDate = datePollFlag ? new Date(poll.options[0] + 'T00:00:00') : new Date();
+          const curMode = viewOpts?.mode || (datePollFlag ? 'calendar' : 'list');
+          const calYear = viewOpts?.calYear || firstOptDate.getFullYear();
+          const calMonth = (viewOpts?.calMonth !== undefined) ? viewOpts.calMonth : firstOptDate.getMonth();
+          const draftSel = Array.isArray(viewOpts?.draftSel) ? viewOpts.draftSel.slice() : myVote.slice();
+          const dateToIdx = new Map();
+          if (datePollFlag) poll.options.forEach((o, i) => dateToIdx.set(o, i));
+
+          const buildCalendarGridHtml = () => {
+            const firstDay = new Date(calYear, calMonth, 1).getDay();
+            const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+            const cells = [];
+            for (let i = 0; i < firstDay; i++) {
+              cells.push('<div class="h-12"></div>');
+            }
+            for (let d = 1; d <= daysInMonth; d++) {
+              const ds = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+              const dow = (firstDay + d - 1) % 7;
+              if (dateToIdx.has(ds)) {
+                const idx = dateToIdx.get(ds);
+                const selected = draftSel.includes(idx);
+                const vCnt = optionVoters[idx].length;
+                const btnCls = selected
+                  ? 'bg-amber-300 border-amber-500 text-slate-950 font-extrabold shadow-sm'
+                  : 'bg-white border-slate-700 text-slate-900 font-bold hover:bg-amber-50';
+                cells.push(`
+                  <button type="button" data-cal-opt="${idx}" ${canVote ? '' : 'disabled'} class="tap-btn h-12 rounded-xl border-2 ${btnCls} flex flex-col items-center justify-center leading-none transition">
+                    <span class="text-xs">${d}</span>
+                    ${vCnt > 0 ? `<span class="text-[9px] font-bold mt-0.5 ${selected ? 'text-amber-950' : 'text-indigo-600'}">${vCnt}표</span>` : `<span class="text-[9px] mt-0.5 text-transparent">0</span>`}
+                  </button>
+                `);
+              } else {
+                const dayColor = dow === 0 ? 'text-rose-200' : (dow === 6 ? 'text-sky-200' : 'text-slate-300');
+                cells.push(`<div class="h-12 flex items-center justify-center text-xs ${dayColor} select-none">${d}</div>`);
+              }
+            }
+            return `
+              <div class="bg-white rounded-2xl border border-slate-200/90 p-3 shadow-sm">
+                <div class="flex items-center justify-between mb-2.5">
+                  <span class="text-sm font-extrabold text-slate-900">${calYear}년 ${calMonth + 1}월</span>
+                  <div class="flex items-center gap-1">
+                    <button type="button" id="btnPollCalPrev" class="tap-btn w-8 h-8 rounded-lg border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-50"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+                    <button type="button" id="btnPollCalNext" class="tap-btn w-8 h-8 rounded-lg border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-50"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+                  </div>
+                </div>
+                <div class="grid grid-cols-7 text-center text-[11px] font-bold mb-1">
+                  <span class="text-rose-500">일</span>
+                  <span class="text-slate-500">월</span>
+                  <span class="text-slate-500">화</span>
+                  <span class="text-slate-500">수</span>
+                  <span class="text-slate-500">목</span>
+                  <span class="text-slate-500">금</span>
+                  <span class="text-sky-600">토</span>
+                </div>
+                <div class="grid grid-cols-7 gap-1">${cells.join('')}</div>
+              </div>
+            `;
+          };
+
+          const allSelected = poll.options.length > 0 && draftSel.length === poll.options.length;
 
           pollHtml = `
             <div class="space-y-3 p-3.5 rounded-2xl bg-indigo-50/50 border border-indigo-200/80">
+              ${countdownTxt ? `<div class="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200/80 text-[11px] font-bold text-amber-900">${escapeHtml(countdownTxt)}</div>` : ''}
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-1.5 flex-wrap">
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${st.cls}">${st.label}</span>
-                  <span class="text-[11px] font-semibold text-indigo-900">${poll.multiple ? '다중 선택' : '단일 선택'}</span>
+                  <span class="text-[11px] font-semibold text-indigo-900">${poll.multiple ? '복수선택' : '단일선택'}</span>
                   <span class="text-[11px] text-slate-500">· ${escapeHtml(periodTxt)}</span>
                 </div>
                 <span class="text-[11px] font-bold text-indigo-700">${totalVoters}명 참여</span>
               </div>
 
+              ${datePollFlag ? `
+                <div class="inline-flex bg-slate-200/70 p-1 rounded-full">
+                  <button type="button" data-poll-view="list" class="tap-btn inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold ${curMode === 'list' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}">
+                    <i data-lucide="list" class="w-3.5 h-3.5"></i> 리스트
+                  </button>
+                  <button type="button" data-poll-view="calendar" class="tap-btn inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold ${curMode === 'calendar' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}">
+                    <i data-lucide="calendar-days" class="w-3.5 h-3.5 text-indigo-600"></i> 캘린더
+                  </button>
+                </div>
+              ` : ''}
+
               ${canVote ? `
                 <form id="pollVoteForm" class="space-y-2">
-                  ${poll.options.map((opt, idx) => {
-                    const checked = myVote.includes(idx);
+                  ${(datePollFlag && curMode === 'calendar') ? buildCalendarGridHtml() : poll.options.map((opt, idx) => {
+                    const checked = draftSel.includes(idx);
                     return `
-                      <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border ${checked ? 'border-indigo-500 ring-1 ring-indigo-400/40' : 'border-slate-200'} cursor-pointer hover:border-indigo-400 transition">
-                        <input type="${poll.multiple ? 'checkbox' : 'radio'}" name="pollOpt" value="${idx}" ${checked ? 'checked' : ''} class="w-4 h-4 ${poll.multiple ? 'rounded' : ''} text-indigo-600 border-slate-300 focus:ring-indigo-500 shrink-0" />
-                        <span class="text-xs font-bold text-slate-800">${escapeHtml(opt)}</span>
+                      <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border ${checked ? 'border-amber-500 bg-amber-50/40 ring-1 ring-amber-400/40' : 'border-slate-200'} cursor-pointer hover:border-amber-400 transition">
+                        <input type="${poll.multiple ? 'checkbox' : 'radio'}" name="pollOpt" value="${idx}" ${checked ? 'checked' : ''} class="w-4 h-4 ${poll.multiple ? 'rounded' : ''} text-amber-500 border-slate-300 focus:ring-amber-400 shrink-0" />
+                        <span class="text-xs font-bold text-slate-800">${escapeHtml(formatPollOptLabel(opt, poll))}</span>
                       </label>
                     `;
                   }).join('')}
+
+                  ${poll.multiple ? `
+                    <div class="flex justify-end">
+                      <button type="button" id="btnPollSelectAll" class="tap-btn inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                        <span class="w-5 h-5 rounded-full flex items-center justify-center border ${allSelected ? 'bg-amber-300 border-amber-500 text-slate-900' : 'bg-white border-slate-300 text-slate-300'}"><i data-lucide="check" class="w-3 h-3"></i></span>
+                        <span>전체 선택</span>
+                      </button>
+                    </div>
+                  ` : ''}
+
                   <div class="flex items-center justify-between gap-2 pt-1">
                     ${myVote.length > 0 ? `<button type="button" id="btnCancelMyVote" class="text-[11px] text-slate-500 hover:text-rose-600 underline">내 투표 취소</button>` : '<span></span>'}
-                    <button type="submit" class="tap-btn px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm">${myVote.length > 0 ? '투표 변경하기' : '투표하기'}</button>
+                    <button type="submit" class="tap-btn px-5 py-2.5 rounded-xl bg-amber-300 hover:bg-amber-400 text-slate-950 text-xs font-extrabold shadow-sm border border-amber-400/60">${myVote.length > 0 ? '투표 변경하기' : '투표하기'}</button>
                   </div>
                 </form>
                 ${(poll.allowAddOptions && poll.options.length < 15) ? `
                   <form id="pollAddOptionForm" class="flex items-center gap-1.5 pt-1">
-                    <input type="text" name="newPollOpt" required maxlength="60" placeholder="새 항목 직접 추가 (예: 다른 날짜/장소)" class="flex-1 h-9 px-3 rounded-xl border border-indigo-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500" />
+                    <input type="${datePollFlag ? 'date' : 'text'}" name="newPollOpt" required maxlength="60" placeholder="새 항목 직접 추가 (예: 다른 날짜/장소)" class="flex-1 h-9 px-3 rounded-xl border border-indigo-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500" />
                     <button type="submit" class="tap-btn h-9 px-3 rounded-xl bg-white border border-indigo-300 text-indigo-700 hover:bg-indigo-50 text-xs font-bold shrink-0">+ 추가</button>
                   </form>
                 ` : ''}
@@ -6380,7 +6926,7 @@
                     <div class="p-2.5 rounded-xl bg-white border ${isTop ? 'border-emerald-300 ring-1 ring-emerald-200/70' : 'border-slate-200/80'} space-y-1.5">
                       <div class="flex items-center justify-between gap-2 text-xs">
                         <div class="flex items-center gap-1.5 min-w-0">
-                          <span class="font-bold text-slate-900 truncate">${escapeHtml(opt)}</span>
+                          <span class="font-bold text-slate-900 truncate">${escapeHtml(formatPollOptLabel(opt, poll))}</span>
                           ${isTop ? `<span class="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">최다</span>` : ''}
                         </div>
                         <span class="font-bold ${isTop ? 'text-emerald-700' : 'text-slate-600'} shrink-0">${cnt}명 (${pct}%)</span>
@@ -6478,25 +7024,78 @@
         openModal(isPoll ? '투표 참여 및 결과' : '자유게시판', html);
         if (window.lucide) window.lucide.createIcons();
 
-        const voteForm = document.getElementById('pollVoteForm');
-        if (voteForm) {
-          voteForm.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            if (!myUid) return;
-            const checked = Array.from(voteForm.querySelectorAll('input[name="pollOpt"]:checked')).map(el => Number(el.value));
-            if (checked.length === 0) {
-              showToast('항목을 하나 이상 선택해 주세요.');
-              return;
-            }
-            if (!post.poll.votes || typeof post.poll.votes !== 'object') post.poll.votes = {};
-            post.poll.votes[myUid] = { name: myName, options: checked, votedAt: new Date().toISOString() };
-            saveLocalData();
-            await syncDoc('boardPosts', post.id, post);
-            renderBoard();
-            openBoardDetailModal(post.id);
-            logActivity('update', '자유게시판', '투표 참여', post.title);
-            showToast('투표가 반영되었습니다!');
+        if (isPoll) {
+          const poll = post.poll;
+          const datePollFlag = isDatePoll(poll);
+          const firstOptDate = datePollFlag ? new Date(poll.options[0] + 'T00:00:00') : new Date();
+          const curMode = viewOpts?.mode || (datePollFlag ? 'calendar' : 'list');
+          const calYear = viewOpts?.calYear || firstOptDate.getFullYear();
+          const calMonth = (viewOpts?.calMonth !== undefined) ? viewOpts.calMonth : firstOptDate.getMonth();
+          const myVote = (myUid && poll.votes && poll.votes[myUid] && Array.isArray(poll.votes[myUid].options)) ? poll.votes[myUid].options : [];
+          let draftSel = Array.isArray(viewOpts?.draftSel) ? viewOpts.draftSel.slice() : myVote.slice();
+
+          const reopen = (patch) => openBoardDetailModal(post.id, Object.assign({ mode: curMode, calYear, calMonth, draftSel }, patch));
+
+          document.querySelectorAll('[data-poll-view]').forEach(btn => {
+            btn.addEventListener('click', () => reopen({ mode: btn.dataset.pollView }));
           });
+          const calPrev = document.getElementById('btnPollCalPrev');
+          if (calPrev) calPrev.addEventListener('click', () => {
+            const d = new Date(calYear, calMonth - 1, 1);
+            reopen({ calYear: d.getFullYear(), calMonth: d.getMonth() });
+          });
+          const calNext = document.getElementById('btnPollCalNext');
+          if (calNext) calNext.addEventListener('click', () => {
+            const d = new Date(calYear, calMonth + 1, 1);
+            reopen({ calYear: d.getFullYear(), calMonth: d.getMonth() });
+          });
+          document.querySelectorAll('[data-cal-opt]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const idx = Number(btn.dataset.calOpt);
+              if (poll.multiple) {
+                if (draftSel.includes(idx)) draftSel = draftSel.filter(x => x !== idx);
+                else draftSel.push(idx);
+              } else {
+                draftSel = [idx];
+              }
+              reopen({ draftSel });
+            });
+          });
+          document.querySelectorAll('#pollVoteForm input[name="pollOpt"]').forEach(inp => {
+            inp.addEventListener('change', () => {
+              draftSel = Array.from(document.querySelectorAll('#pollVoteForm input[name="pollOpt"]:checked')).map(el => Number(el.value));
+            });
+          });
+          const selAllBtn = document.getElementById('btnPollSelectAll');
+          if (selAllBtn) selAllBtn.addEventListener('click', () => {
+            if (draftSel.length === poll.options.length) draftSel = [];
+            else draftSel = poll.options.map((_, i) => i);
+            reopen({ draftSel });
+          });
+
+          const voteForm = document.getElementById('pollVoteForm');
+          if (voteForm) {
+            voteForm.addEventListener('submit', async (e) => {
+              e.preventDefault();
+              if (!myUid) return;
+              const listInputs = voteForm.querySelectorAll('input[name="pollOpt"]');
+              const checked = listInputs.length > 0
+                ? Array.from(voteForm.querySelectorAll('input[name="pollOpt"]:checked')).map(el => Number(el.value))
+                : draftSel.slice();
+              if (checked.length === 0) {
+                showToast('항목을 하나 이상 선택해 주세요.');
+                return;
+              }
+              if (!post.poll.votes || typeof post.poll.votes !== 'object') post.poll.votes = {};
+              post.poll.votes[myUid] = { name: myName, options: checked, votedAt: new Date().toISOString() };
+              saveLocalData();
+              await syncDoc('boardPosts', post.id, post);
+              renderBoard();
+              openBoardDetailModal(post.id, { mode: curMode, calYear, calMonth });
+              logActivity('update', '자유게시판', '투표 참여', post.title);
+              showToast('투표가 반영되었습니다!');
+            });
+          }
         }
 
         const addOptForm = document.getElementById('pollAddOptionForm');
@@ -6922,5 +7521,7 @@
       })();
     })();
   </script>
+  <style id="printPageStyle"></style>
+  <div id="printSheetArea" aria-hidden="true"></div>
 </body>
 </html>
