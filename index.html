@@ -2175,7 +2175,13 @@
               const attHidden = !!searchVal && !(person.name || '').toLowerCase().includes(searchVal);
               return `
                 <div data-att-card-name="${escapeHtml(person.name)}" class="${attHidden ? 'hidden ' : ''}bg-white rounded-2xl border ${status === 'present' ? 'border-emerald-300 bg-emerald-50/20' : status === 'absent' ? 'border-rose-200 bg-rose-50/15' : 'border-slate-200/80'} p-3.5 shadow-sm flex items-center gap-3">
-                  ${avatarHtml(person, 'w-12 h-12 text-base')}
+                  ${isChild ? (() => {
+                    const todoCnt = Array.isArray(person.todos) ? person.todos.length : 0;
+                    return `<button type="button" data-child-todo="${person.id}" title="${todoCnt > 0 ? `할 일 ${todoCnt}건 보기·완료` : '할 일 등록 (선물·전달사항 등)'}" class="tap-btn relative shrink-0 rounded-full focus:outline-none ${todoCnt > 0 ? 'ring-[3px] ring-amber-500 ring-offset-1' : 'hover:ring-2 hover:ring-slate-300'}">
+                      ${avatarHtml(person, 'w-12 h-12 text-base')}
+                      ${todoCnt > 0 ? `<span class="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center shadow-sm border-2 border-white">${todoCnt}</span>` : ''}
+                    </button>`;
+                  })() : avatarHtml(person, 'w-12 h-12 text-base')}
                   <div class="min-w-0 flex-1 ${isChild ? 'cursor-pointer' : ''}" ${isChild ? `data-child-stats="${person.id}" title="연도별 출석 현황 보기"` : ''}>
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <span class="text-[15px] font-bold text-slate-900">${escapeHtml(person.name)}</span>
@@ -2398,6 +2404,110 @@
                 if (window.lucide) window.lucide.createIcons();
               }
             );
+          });
+        });
+
+        if (isChild) {
+          container.querySelectorAll('[data-child-todo]').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              openChildTodoModal(btn.dataset.childTodo);
+            });
+          });
+        }
+      }
+
+      // 아이별 할 일 (얼굴 클릭 -> 등록/체크 삭제)
+      function openChildTodoModal(childId) {
+        const child = (state.data.children || []).find(c => c.id === childId);
+        if (!child) return;
+        if (!Array.isArray(child.todos)) child.todos = [];
+        const todos = child.todos;
+
+        const html = `
+          <div class="space-y-4">
+            <div class="flex items-center gap-3 p-3 rounded-2xl bg-amber-50/70 border border-amber-200/80">
+              <div class="${todos.length > 0 ? 'rounded-full ring-[3px] ring-amber-500 ring-offset-1' : ''} shrink-0">
+                ${avatarHtml(child, 'w-12 h-12 text-base')}
+              </div>
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="text-sm font-bold text-slate-900">${escapeHtml(child.name)}</span>
+                  ${child.mokjang ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white text-amber-700 border border-amber-200">${escapeHtml(child.mokjang)}</span>` : ''}
+                </div>
+                <p class="text-[11px] text-amber-900/80 mt-0.5">선물·전달사항 등 챙길 일을 등록하고 완료 시 체크해 지우세요.</p>
+              </div>
+            </div>
+
+            <form id="childTodoAddForm" class="flex items-center gap-2">
+              <input type="text" id="childTodoInput" name="todoText" maxlength="80" placeholder="예: 생일 선물 전달, 색연필 챙겨주기" autocomplete="off" class="flex-1 h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500" />
+              <button type="submit" title="추가" class="tap-btn w-10 h-10 rounded-xl bg-amber-500 hover:bg-amber-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <i data-lucide="plus" class="w-5 h-5"></i>
+              </button>
+            </form>
+
+            <div class="space-y-2">
+              ${todos.length === 0 ? `
+                <div class="text-center py-6 rounded-2xl border border-dashed border-slate-200 text-xs text-slate-400">
+                  등록된 할 일이 없습니다.<br/>위 입력창에 적고 <strong>+</strong> 버튼으로 여러 개 등록할 수 있어요.
+                </div>
+              ` : todos.map(t => `
+                <div class="flex items-center gap-2.5 p-3 rounded-xl bg-white border border-amber-200/80 shadow-sm">
+                  <button type="button" data-done-todo="${escapeHtml(t.id)}" title="완료하고 지우기" class="tap-btn w-6 h-6 rounded-full border-2 border-amber-400 hover:bg-emerald-500 hover:border-emerald-500 text-transparent hover:text-white flex items-center justify-center shrink-0 transition">
+                    <i data-lucide="check" class="w-3.5 h-3.5"></i>
+                  </button>
+                  <div class="min-w-0 flex-1">
+                    <div class="text-sm font-medium text-slate-800 break-words">${escapeHtml(t.text)}</div>
+                    ${t.createdAt ? `<div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml(t.createdAt)}</div>` : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+
+            <div class="flex justify-end pt-1">
+              <button type="button" id="btnCloseChildTodo" class="tap-btn px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50">닫기</button>
+            </div>
+          </div>
+        `;
+
+        openModal(`${child.name} · 할 일 메모 (${todos.length})`, html);
+        if (window.lucide) window.lucide.createIcons();
+
+        const inp = document.getElementById('childTodoInput');
+        if (inp) setTimeout(() => inp.focus(), 60);
+
+        document.getElementById('btnCloseChildTodo').addEventListener('click', () => closeModal());
+
+        document.getElementById('childTodoAddForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const text = String(inp?.value || '').trim();
+          if (!text) return;
+          if (!Array.isArray(child.todos)) child.todos = [];
+          child.todos.push({
+            id: uid('td'),
+            text,
+            createdAt: getTodayStr()
+          });
+          saveLocalData();
+          await syncDoc('children', child.id, child);
+          renderAttendanceSection('child');
+          if (window.lucide) window.lucide.createIcons();
+          openChildTodoModal(child.id);
+          logActivity('create', '아이들 할일', `${child.name} 할 일 등록`, text);
+        });
+
+        document.querySelectorAll('[data-done-todo]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const todoId = btn.dataset.doneTodo;
+            const target = (child.todos || []).find(t => t.id === todoId);
+            child.todos = (child.todos || []).filter(t => t.id !== todoId);
+            saveLocalData();
+            await syncDoc('children', child.id, child);
+            renderAttendanceSection('child');
+            if (window.lucide) window.lucide.createIcons();
+            logActivity('delete', '아이들 할일', `${child.name} 할 일 완료`, target ? target.text : '');
+            showToast('완료 처리되어 지워졌습니다!');
+            openChildTodoModal(child.id);
           });
         });
       }
